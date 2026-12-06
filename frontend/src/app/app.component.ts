@@ -722,6 +722,34 @@ function escapeSignalText(value) {
   })[character]);
 }
 
+async function renderPcsLedger() {
+  const body = $("#pcsBody");
+  const status = $("#pcsScanStatus");
+  if (!body || !status) return;
+  const empty = (message: string) => {
+    body.innerHTML = `<tr><td colspan="8" class="tracker-empty">${escapeSignalText(message)}</td></tr>`;
+  };
+  status.textContent = "Loading PCS ledger…";
+  empty("Loading…");
+  try {
+    const response = await fetch("pcs-ledger.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("PCS snapshot unavailable");
+    const snapshot = await response.json();
+    if (snapshot.mode !== "test" || !Array.isArray(snapshot.rows)) throw new Error("Invalid PCS snapshot");
+    const stale = Date.now() - Date.parse(snapshot.generatedAtUtc) > 36 * 60 * 60 * 1000;
+    status.textContent = `Last scan ${formatInUserTimezone(snapshot.generatedAtUtc)} · ${snapshot.marketsScanned} markets${stale ? " · Snapshot stale" : ""}`;
+    if (!snapshot.rows.length) return empty("No PCS test signals logged yet.");
+    body.innerHTML = snapshot.rows.map(row => {
+      const cells = [row.signal_bar, row.market, row.side, row.pattern,
+        row.fillPrice ?? row.ref_entry, row.stop, row.target, row.status];
+      return `<tr>${cells.map(value => `<td>${escapeSignalText(value)}</td>`).join("")}</tr>`;
+    }).join("");
+  } catch {
+    status.textContent = "PCS test feed unavailable.";
+    empty("No PCS snapshot is available.");
+  }
+}
+
 async function renderSignalStatus() {
   const body = $("#trackerStatusBody");
   if (!body) return;
@@ -2163,7 +2191,7 @@ function initApp() {
   $("#closeTracker").addEventListener("click", closeSignalTracker);
   $("#trackerModal").addEventListener("click", event => { if (event.target === $("#trackerModal")) closeSignalTracker(); });
   function activateTrackerTab(activeId, activeViewId) {
-    for (const [tabId, viewId] of [["trackerTabStats", "trackerStatsView"], ["trackerTabLedger", "trackerLedgerView"], ["trackerTabVtb", "trackerVtbView"], ["trackerTabStatus", "trackerStatusView"], ["trackerTabDiagnostics", "trackerDiagnosticsView"]]) {
+    for (const [tabId, viewId] of [["trackerTabStats", "trackerStatsView"], ["trackerTabLedger", "trackerLedgerView"], ["trackerTabVtb", "trackerVtbView"], ["trackerTabPcs", "trackerPcsView"], ["trackerTabStatus", "trackerStatusView"], ["trackerTabDiagnostics", "trackerDiagnosticsView"]]) {
       $(`#${tabId}`).classList.toggle("active", tabId === activeId);
       $(`#${viewId}`).hidden = viewId !== activeViewId;
     }
@@ -2174,6 +2202,10 @@ function initApp() {
     activateTrackerTab("trackerTabVtb", "trackerVtbView");
     renderVtbLedger();
   });
+    $("#trackerTabPcs").addEventListener("click", () => {
+      activateTrackerTab("trackerTabPcs", "trackerPcsView");
+      renderPcsLedger();
+    });
   $("#trackerTabDiagnostics").addEventListener("click", () => {
     activateTrackerTab("trackerTabDiagnostics", "trackerDiagnosticsView");
     renderDiagnostics();

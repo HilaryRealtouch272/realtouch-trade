@@ -195,6 +195,20 @@ jobs:
           cp shadow-candidates.json frontend/dist/frontend/browser/shadow-candidates.json || echo "no shadow candidates this run"
           cp auto-trading-signals.json frontend/dist/frontend/browser/auto-trading-signals.json
 
+      - name: Include the optional PCS demo ledger
+        if: ${{ steps.market_credentials.outcome == 'success' }}
+        env:
+          PCS_LEDGER_S3_URI: ${{ vars.PCS_LEDGER_S3_URI || 's3://realtouch-demo-bootstrap-271251458596/market-data/pcs-ledger.json' }}
+        run: |
+          if [ -n "$PCS_LEDGER_S3_URI" ]; then
+            if aws s3 cp "$PCS_LEDGER_S3_URI" "$RUNNER_TEMP/pcs-ledger.json" --only-show-errors &&
+               jq -e '.mode == "test" and (.rows | type == "array")' "$RUNNER_TEMP/pcs-ledger.json" >/dev/null; then
+              cp "$RUNNER_TEMP/pcs-ledger.json" frontend/dist/frontend/browser/pcs-ledger.json
+            else
+              echo "::warning::PCS demo ledger unavailable. Publishing the existing dashboard snapshots."
+            fi
+          fi
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

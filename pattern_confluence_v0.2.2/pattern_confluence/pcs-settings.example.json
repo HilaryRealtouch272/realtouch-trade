@@ -1,0 +1,11 @@
+{
+  "demoLogin": 0,
+  "demoServer": "Exness-MT5Trial9",
+  "terminalPath": "C:\\RealtouchPCS\\MT5\\terminal64.exe",
+  "demoEntriesEnabled": false,
+  "riskPercent": 0.25,
+  "maxOpenPositions": 3,
+  "symbols": {},
+  "chatId": "",
+  "botToken": ""
+}

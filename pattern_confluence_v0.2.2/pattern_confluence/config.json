@@ -1,0 +1,122 @@
+{
+  "version": "0.2.0",
+  "strategy_name": "Pattern Confluence (PCS)",
+  "timeframe": "1D (daily bars, UTC; closed bars only)",
+  "scales_atr": [
+    2.5,
+    3.5
+  ],
+  "rule": {
+    "min_prior_level_touches": 2,
+    "require_with_200sma": true,
+    "min_stop_atr": 0.4,
+    "max_stop_atr": 8.0,
+    "patterns": [
+      "double_bottom",
+      "double_top",
+      "head_shoulders",
+      "inverse_hs",
+      "cup_handle",
+      "inverse_cup"
+    ],
+    "require_prior_opposite_trend": true,
+    "traditional_long_only": true
+  },
+  "exit": {
+    "stop_mode": "neckline_atr",
+    "stop_neck_atr": 1.5,
+    "target": "measured_move",
+    "target_multiple": 1.0,
+    "max_hold_bars": 40
+  },
+  "risk": {
+    "risk_pct_per_trade": 0.5,
+    "max_concurrent_positions": 10,
+    "shorts_risk_multiplier": 1.0
+  },
+  "costs_round_trip_pct": {
+    "crypto": 0.5,
+    "forex": 0.02,
+    "commodity": 0.05,
+    "index": 0.03
+  },
+  "universe": {
+    "crypto": "all Coinbase USD pairs, online, >= 500 daily bars, stablecoins and wrapped duplicates removed",
+    "crypto_min_avg_dollar_volume_30d": 500000,
+    "yahoo_forex": [
+      "EURUSD",
+      "GBPUSD",
+      "USDJPY",
+      "USDCHF",
+      "AUDUSD",
+      "NZDUSD",
+      "USDCAD",
+      "EURGBP",
+      "EURJPY",
+      "GBPJPY",
+      "AUDJPY",
+      "NZDJPY",
+      "CADJPY",
+      "CHFJPY",
+      "EURCHF",
+      "EURAUD",
+      "EURCAD",
+      "EURNZD",
+      "GBPCHF",
+      "GBPAUD",
+      "GBPCAD",
+      "GBPNZD",
+      "AUDCAD",
+      "AUDNZD",
+      "AUDCHF",
+      "CADCHF",
+      "NZDCAD",
+      "NZDCHF"
+    ],
+    "yahoo_commodity": {
+      "GC=F": "XAUUSD",
+      "SI=F": "XAGUSD",
+      "CL=F": "WTI",
+      "BZ=F": "BRENT",
+      "NG=F": "NATGAS",
+      "HG=F": "COPPER",
+      "PL=F": "PLATINUM",
+      "PA=F": "PALLADIUM",
+      "ZC=F": "CORN",
+      "ZW=F": "WHEAT",
+      "ZS=F": "SOY",
+      "KC=F": "COFFEE",
+      "SB=F": "SUGAR",
+      "CC=F": "COCOA",
+      "CT=F": "COTTON"
+    },
+    "yahoo_index": {
+      "^GSPC": "SPX",
+      "^NDX": "NDX",
+      "^DJI": "DJI",
+      "^RUT": "RUT",
+      "^GDAXI": "DAX",
+      "^FTSE": "FTSE",
+      "^N225": "NIKKEI",
+      "^HSI": "HSI",
+      "^FCHI": "CAC",
+      "^STOXX50E": "STOXX50"
+    }
+  },
+  "pair_trust_min_closed_trades": 15,
+  "status": "PAPER ONLY until the forward ledger confirms the backtest",
+  "tf": "1d",
+  "experimental_4h_crypto": {
+    "tf": "4h",
+    "status": "EXPERIMENTAL paper only: 2 years of data, weak statistics",
+    "top_n_by_dollar_volume": 40,
+    "min_prior_level_touches": 2,
+    "require_with_200sma": true,
+    "require_prior_opposite_trend": false,
+    "traditional_long_only": false,
+    "stop_neck_atr": 1.5,
+    "max_hold_bars": 30,
+    "cost_round_trip_pct": 0.25,
+    "history_days": 120
+  }
+}

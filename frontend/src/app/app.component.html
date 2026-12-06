@@ -187,6 +187,7 @@
       <button type="button" class="tracker-tab active" id="trackerTabStats">Performance</button>
       <button type="button" class="tracker-tab" id="trackerTabLedger">Ledger</button>
       <button type="button" class="tracker-tab" id="trackerTabVtb">VTB</button>
+      <button type="button" class="tracker-tab" id="trackerTabPcs">PCS · Test</button>
       <button type="button" class="tracker-tab" id="trackerTabStatus">Signal status</button>
       <button type="button" class="tracker-tab" id="trackerTabDiagnostics">Diagnostics</button>
     </div>
@@ -232,6 +233,16 @@
             <th>Qualified</th><th>Closed</th><th>Status</th><th>Realized</th>
           </tr></thead>
           <tbody id="vtbBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="trackerPcsView" hidden>
+      <p class="tracker-disclaimer">TEST MODE · Pattern Confluence · Daily signals. Broker fills in this tab are demo trades only.</p>
+      <p id="pcsScanStatus" class="tracker-disclaimer" role="status"></p>
+      <div class="tracker-table-wrap">
+        <table class="tracker-table">
+          <thead><tr><th>Signal bar (UTC)</th><th>Market</th><th>Side</th><th>Pattern</th><th>Entry</th><th>Stop</th><th>Target</th><th>Test status</th></tr></thead>
+          <tbody id="pcsBody"></tbody>
         </table>
       </div>
     </div>
