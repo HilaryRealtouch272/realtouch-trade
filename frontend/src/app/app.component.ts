@@ -672,6 +672,8 @@ function vtbStatusClass(e) {
 }
 
 function vtbStatusLabel(e) {
+  if (e.exitReason === "BrokerClosed") return "Closed at broker";
+  if (e.exitReason === "OwnerClosedTracking") return "Tracking closed";
   if (e.status === "Cancelled") return "Cancelled (weekend entry)";
   if (e.status !== "Closed") return "Open";
   const label = e.exitReason === "Stop" ? "Stopped out" : e.exitReason === "Target" ? "Target hit" : e.exitReason === "Reversal" ? "Opposite VTB signal exit" : e.exitReason === "Channel" ? "50-day low exit" : "Time exit";

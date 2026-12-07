@@ -90,6 +90,15 @@ jobs:
           aws s3 cp s3://realtouch-demo-bootstrap-271251458596/market-data/vtb-snapshot.json market-data-snapshot.json.tmp --only-show-errors
           mv market-data-snapshot.json.tmp market-data-snapshot.json
 
+      - name: Reconcile real VTB closes before evaluating new signals
+        if: ${{ steps.market_credentials.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          if [ -f backend/.cache/vtb-signal-log.json ] &&
+             aws s3 cp s3://realtouch-demo-bootstrap-271251458596/market-data/vtb-broker-closes.json "$RUNNER_TEMP/vtb-broker-closes.json" --only-show-errors; then
+            python3 .github/scripts/reconcile-vtb-broker-closes.py "$RUNNER_TEMP/vtb-broker-closes.json" backend/.cache/vtb-signal-log.json
+          fi
+
       - name: Run one-shot scan (real engine + Telegram alerts)
         env:
           ASPNETCORE_ENVIRONMENT: Production
