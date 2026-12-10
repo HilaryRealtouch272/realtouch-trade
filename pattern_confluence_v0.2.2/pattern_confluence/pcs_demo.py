@@ -43,7 +43,7 @@ def connect(config):
 def emit(config, text):
     request = Request(
         "https://api.telegram.org/bot" + config["botToken"] + "/sendMessage",
-        data=json.dumps({"chat_id": config["chatId"], "text": "🧪 TEST MODE · PCS DEMO\n" + text},
+        data=json.dumps({"chat_id": config["chatId"], "text": "PCS · DEMO TEST MODE\n" + text},
                         ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
