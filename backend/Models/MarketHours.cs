@@ -46,7 +46,7 @@ public static class MarketHours
     // Owner decision, temporary: these symbols are paused on Telegram entirely (every timeframe,
     // every grade) - still tracked and shown on the dashboard as normal. Remove a symbol from
     // this set to resume alerting it.
-    private static readonly HashSet<string> TelegramPaused = new(StringComparer.OrdinalIgnoreCase) { "ETH/USDT", "CAKE/USDT" };
+    private static readonly HashSet<string> TelegramPaused = new(StringComparer.OrdinalIgnoreCase) { "CAKE/USDT" };
 
     // XAU/USD alerts on 1H and above are allowed throughout market hours.
     // The morning hold below applies to other short or unknown timeframes.
@@ -66,6 +66,9 @@ public static class MarketHours
     public static string? TelegramBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null)
     {
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";
+        var isEth = string.Equals(symbol, "ETH/USDT", StringComparison.OrdinalIgnoreCase);
+        if (isEth && setupModel != nameof(SetupModelType.RangeBoundaryRejection))
+            return "Only Range Boundary Rejection can alert for ETH/USDT";
         if (IsPausedGoldMorning(symbol, utc) && timeframe is not ("15m" or "1H" or "4H" or "Daily" or "Weekly"))
             return "Gold Telegram alerts pause before noon Lagos time";
         if (timeframe == "15m")
@@ -75,7 +78,7 @@ public static class MarketHours
                 if (setupModel != nameof(SetupModelType.RangeBoundaryRejection))
                     return "Only Range Boundary Rejection can alert on 15m gold";
             }
-            else
+            else if (!isEth)
             {
                 if (!FifteenMinuteAlertsAllowed.Contains(symbol)) return "This 15m timeframe is dashboard-only";
                 if (IsWithheldFifteenMinuteGrade(symbol, grade)) return "This grade is withheld on 15m for this symbol - dashboard-only";

@@ -117,6 +117,18 @@ public class MarketHoursTests
     }
 
     [Theory]
+    [InlineData("15m")]
+    [InlineData("1H")]
+    [InlineData("4H")]
+    [InlineData("Daily")]
+    [InlineData("Weekly")]
+    public void EthAlertsAllowOnlyRangeBoundaryRejection(string timeframe)
+    {
+        Assert.Null(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "RangeBoundaryRejection"));
+        Assert.NotNull(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "TrendContinuationPullback"));
+    }
+
+    [Theory]
     [InlineData("EUR/USD")]
     [InlineData("GBP/USD")]
     [InlineData("GBP/JPY")]

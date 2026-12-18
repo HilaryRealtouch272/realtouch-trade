@@ -121,8 +121,10 @@ public class SignalDeliveryTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root,".cache","auto-trading-candidates.json")));
     }
 
-    [Fact]
-    public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished()
+    [Theory]
+    [InlineData("BTC/USDT", "1H", SetupModelType.TrendContinuationPullback)]
+    [InlineData("ETH/USDT", "15m", SetupModelType.RangeBoundaryRejection)]
+    public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished(string symbol, string timeframe, SetupModelType model)
     {
         var http = new Http();
         var config = Config();
@@ -155,6 +157,7 @@ public class SignalDeliveryTests : IDisposable
         var intent = Assert.Single(payload.RootElement.GetProperty("telegramSignals").EnumerateArray());
         Assert.Equal(Now, intent.GetProperty("qualifiedAtUtc").GetDateTime());
         Assert.Equal(notificationId, intent.GetProperty("notificationId").GetString());
+        Assert.Equal(symbol, intent.GetProperty("symbol").GetString());
     }
 
     [Fact]
