@@ -168,7 +168,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             var entry = _entries.FirstOrDefault(e => e.EntryNotificationId == notificationId);
             if (entry is not null)
                 return entry.Status == "Open" && entry.QualifiedAtUtc <= now && entry.EntryAlertValidUntilUtc > now
-                    && MarketHours.NewEntryBlockReason(entry.Symbol, entry.Timeframe, entry.Grade, now) is null;
+                    && MarketHours.NewEntryBlockReason(entry.Symbol, entry.Timeframe, entry.Grade, now, entry.SetupModel) is null;
             var pending = _pendingEntryAlerts.FirstOrDefault(e => e.Value.NotificationId == notificationId);
             return pending.Value is not null && pending.Value.DetectedAtUtc <= now && pending.Value.ValidUntilUtc > now
                 && MarketHours.NewEntriesAllowed(pending.Key.Split('|')[0], now);
@@ -266,7 +266,6 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         // price did not produce another status change on this scan.
         foreach (var entry in GetAll().Where(e => e.Status != "Open"))
         {
-            // 15m trades are tracked on the dashboard only, so their TP/stop updates are not sent either.
             if (!EntryWasDelivered(entry))
             {
                 if (!IsOpenStatus(entry.Status) && entry.EntryNotificationId is not null)
@@ -475,7 +474,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         IReadOnlyList<Models.NormalizedCandle>? fineCandles = null) =>
         TradeSimulator.ApplyCandleSequence(entry, candles, now, fineCandles);
 
-    internal static bool ShouldSendOutcome(QualificationLogEntry entry, DateTime utc) => MarketHours.TelegramAllowed(entry.Symbol, entry.Timeframe, entry.Grade, utc);
+    internal static bool ShouldSendOutcome(QualificationLogEntry entry, DateTime utc) => MarketHours.TelegramAllowed(entry.Symbol, entry.Timeframe, entry.Grade, utc, entry.SetupModel);
 
     // Stop-triggered and economically profitable are different concepts (a position can bank
     // TP1/TP2 before the remainder stops out and still finish net positive): the label always

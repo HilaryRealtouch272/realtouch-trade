@@ -47,7 +47,8 @@ public class SignalAlertService(
         {
             foreach (var result in results)
             {
-                var blocked = MarketHours.NewEntryBlockReason(result.InstrumentSymbol, result.Timeframe, result.Signal?.Grade, UtcNow);
+                var blocked = MarketHours.NewEntryBlockReason(result.InstrumentSymbol, result.Timeframe, result.Signal?.Grade,
+                    UtcNow, result.Signal?.SetupModel.ToString());
                 if (blocked is not null)
                 {
                     Record(result, "Blocked", blocked);

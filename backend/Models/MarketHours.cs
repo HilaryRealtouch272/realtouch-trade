@@ -1,3 +1,5 @@
+using RealtouchSmartTrade.Api.Strategy;
+
 namespace RealtouchSmartTrade.Api.Models;
 
 // Session rules that decide when a market can produce real prices.
@@ -11,9 +13,9 @@ public static class MarketHours
         && (symbol.EndsWith("/USDT", StringComparison.OrdinalIgnoreCase)
             || (utc.AddHours(1).DayOfWeek != DayOfWeek.Saturday && !FxClosed(utc)));
 
-    public static string? NewEntryBlockReason(string symbol, string timeframe, string? grade, DateTime utc) =>
+    public static string? NewEntryBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null) =>
         NewEntriesAllowed(utc)
-            ? TelegramBlockReason(symbol, timeframe, grade, utc)
+            ? TelegramBlockReason(symbol, timeframe, grade, utc, setupModel)
             : "New entries pause on Sundays (Lagos time)";
 
     // Spot FX is closed from Friday 22:00 UTC until Sunday 22:00 UTC.
@@ -25,8 +27,7 @@ public static class MarketHours
         _ => false
     };
 
-    // 15m is dashboard-only everywhere, except this explicit carve-out - an owner decision, not a
-    // general rule. Add further symbols here only on the same kind of explicit instruction.
+    // These symbols have 15m grade exceptions. Gold has a separate strategy exception below.
     private static readonly HashSet<string> FifteenMinuteAlertsAllowed =
         new(StringComparer.OrdinalIgnoreCase) { "EUR/USD", "GBP/USD", "GBP/JPY", "BTC/USDT" };
 
@@ -48,9 +49,9 @@ public static class MarketHours
     private static readonly HashSet<string> TelegramPaused = new(StringComparer.OrdinalIgnoreCase) { "ETH/USDT", "CAKE/USDT" };
 
     // XAU/USD alerts on 1H and above are allowed throughout market hours.
-    // The legacy morning hold below only applies to shorter/unknown timeframes;
-    // gold 15m also remains dashboard-only under the separate timeframe rule.
-    // XAU/USD is held back on those shorter timeframes during Lagos mornings
+    // The morning hold below applies to other short or unknown timeframes.
+    // The 15m Range Boundary Rejection exception follows regular market hours.
+    // XAU/USD is held back on the remaining shorter timeframes during Lagos mornings
     // (00:00-12:00 WAT, midnight to noon - i.e. 23:00 UTC the previous day through 10:59 UTC,
     // since WAT has no DST and is a fixed UTC+1). Outside that window it alerts normally. This
     // never touches qualification or the ledger - gold setups keep qualifying and logging
@@ -59,19 +60,27 @@ public static class MarketHours
     private static bool IsPausedGoldMorning(string symbol, DateTime utc) =>
         string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) && (utc.Hour + 1) % 24 < 12;
 
-    // Whether a result may go to Telegram now: paused symbols never do, the gold-morning hold
-    // above never does, 15m never does except the carve-out above (and one grade is still
-    // withheld per symbol even there), and forex only while the market is open.
-    public static bool TelegramAllowed(string symbol, string timeframe, string? grade, DateTime utc)
-        => TelegramBlockReason(symbol, timeframe, grade, utc) is null;
+    public static bool TelegramAllowed(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null)
+        => TelegramBlockReason(symbol, timeframe, grade, utc, setupModel) is null;
 
-    public static string? TelegramBlockReason(string symbol, string timeframe, string? grade, DateTime utc)
+    public static string? TelegramBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null)
     {
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";
-        if (IsPausedGoldMorning(symbol, utc) && timeframe is not ("1H" or "4H" or "Daily" or "Weekly"))
+        if (IsPausedGoldMorning(symbol, utc) && timeframe is not ("15m" or "1H" or "4H" or "Daily" or "Weekly"))
             return "Gold Telegram alerts pause before noon Lagos time";
-        if (timeframe == "15m" && !FifteenMinuteAlertsAllowed.Contains(symbol)) return "This 15m timeframe is dashboard-only";
-        if (timeframe == "15m" && IsWithheldFifteenMinuteGrade(symbol, grade)) return "This grade is withheld on 15m for this symbol - dashboard-only";
+        if (timeframe == "15m")
+        {
+            if (string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase))
+            {
+                if (setupModel != nameof(SetupModelType.RangeBoundaryRejection))
+                    return "Only Range Boundary Rejection can alert on 15m gold";
+            }
+            else
+            {
+                if (!FifteenMinuteAlertsAllowed.Contains(symbol)) return "This 15m timeframe is dashboard-only";
+                if (IsWithheldFifteenMinuteGrade(symbol, grade)) return "This grade is withheld on 15m for this symbol - dashboard-only";
+            }
+        }
         // WTI (Yahoo-sourced) reuses the same Friday-22:00/Sunday-22:00 UTC closed window as an
         // approximation of its real CME Globex session - not exact (Globex has its own brief
         // daily settlement halt and slightly different weekend open), but close enough that a

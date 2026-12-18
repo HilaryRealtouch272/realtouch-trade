@@ -104,6 +104,19 @@ public class MarketHoursTests
     }
 
     [Theory]
+    [InlineData("RangeBoundaryRejection", true)]
+    [InlineData("TrendContinuationPullback", false)]
+    [InlineData("BreakoutAndRetest", false)]
+    [InlineData("LiquiditySweepReversal", false)]
+    public void GoldFifteenMinuteAlertsRequireRangeBoundaryRejectionDuringMarketHours(string setupModel, bool allowed)
+    {
+        Assert.Equal(allowed, MarketHours.TelegramAllowed("XAU/USD", "15m", "A+", AWeekdayNoon, setupModel));
+        Assert.Equal(allowed, MarketHours.TelegramAllowed("XAU/USD", "15m", "A+", AWeekdayNoon.Date.AddMinutes(45), setupModel));
+        var saturday = new DateTime(2026, 10, 10, 10, 0, 0, DateTimeKind.Utc);
+        Assert.NotNull(MarketHours.NewEntryBlockReason("XAU/USD", "15m", "A+", saturday, setupModel));
+    }
+
+    [Theory]
     [InlineData("EUR/USD")]
     [InlineData("GBP/USD")]
     [InlineData("GBP/JPY")]
