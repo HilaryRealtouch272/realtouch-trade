@@ -158,8 +158,10 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     private bool EntryWasDelivered(QualificationLogEntry entry) => entry.EntryAlertDelivered ||
         (entry.EntryNotificationId is not null && delivery?.Get(entry.EntryNotificationId)?.Status == "Delivered");
 
+    // A triggered signal gets its delivery window from detection. The entry plan's
+    // zone expiry is based on when the zone formed, which can precede the trigger.
     public static DateTime EntryAlertValidUntil(SignalResult signal) =>
-        signal.ExpiryUtc < signal.DetectedAtUtc.AddMinutes(15) ? signal.ExpiryUtc : signal.DetectedAtUtc.AddMinutes(15);
+        signal.DetectedAtUtc.AddMinutes(15);
 
     public bool EntryAllowedForDelivery(string notificationId, DateTime now)
     {

@@ -122,6 +122,42 @@ public class SignalDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished()
+    {
+        var http = new Http();
+        var config = Config();
+        config["AutoTrading:Enabled"] = "true";
+        config["AutoTrading:FeedSigningKey"] = new string('x', 48);
+        var env = new Env(_root);
+        var notifier = new TelegramNotifier(http, config);
+        var ledger = new SignalLogService(notifier, env, NullLogger<SignalLogService>.Instance, clock: () => Now);
+        var sink = new AutoTradingSignalSink(config, NullLogger<AutoTradingSignalSink>.Instance, env);
+        var alerts = new SignalAlertService(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
+            clock: () => Now, autoTrading: sink);
+        var result = Triggered();
+        result = result with { Signal = result.Signal! with { ExpiryUtc = Now.AddHours(-3) } };
+
+        await alerts.CheckAndNotifyAsync([result]);
+        await ledger.RecordAndTrackAsync([result]);
+
+        Assert.Equal(1, http.Calls);
+        var entry = Assert.Single(ledger.GetAll());
+        var notificationId = Assert.IsType<string>(entry.EntryNotificationId);
+        Assert.True(ledger.EntryAllowedForDelivery(notificationId, Now.AddMinutes(1)));
+        Assert.False(ledger.EntryAllowedForDelivery(notificationId, Now.AddMinutes(15)));
+
+        var receipt = new TelegramDeliveryReceipt(notificationId, "Delivered", Now, DeliveredAtUtc: Now);
+        var feed = Path.Combine(_root, "execution-feed.json");
+        Assert.True(sink.Publish([entry], [], id => id == notificationId ? receipt : null, _ => null, feed, Now));
+        using var envelope = System.Text.Json.JsonDocument.Parse(File.ReadAllText(feed));
+        using var payload = System.Text.Json.JsonDocument.Parse(
+            Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));
+        var intent = Assert.Single(payload.RootElement.GetProperty("telegramSignals").EnumerateArray());
+        Assert.Equal(Now, intent.GetProperty("qualifiedAtUtc").GetDateTime());
+        Assert.Equal(notificationId, intent.GetProperty("notificationId").GetString());
+    }
+
+    [Fact]
     public async Task FailedExecutionCaptureWithholdsEntryInsteadOfSendingAnUnexecutableAnnouncement()
     {
         Directory.CreateDirectory(Path.Combine(_root,".cache","auto-trading-candidates.json"));
