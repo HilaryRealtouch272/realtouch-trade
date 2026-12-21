@@ -174,9 +174,10 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
                     && MarketHours.NewEntryBlockReason(entry.Symbol, entry.Timeframe, entry.Grade, now, entry.SetupModel) is null;
             var pending = _pendingEntryAlerts.FirstOrDefault(e => e.Value.NotificationId == notificationId);
             if (pending.Value is null || pending.Value.DetectedAtUtc > now || pending.Value.ValidUntilUtc <= now) return false;
-            var symbol = pending.Key.Split('|')[0];
-            if (string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&
-                (pending.Value.SetupModel is null || MarketHours.GoldSetupLedgerOnly(symbol, pending.Value.SetupModel))) return false;
+            var keyParts = pending.Key.Split('|');
+            var symbol = keyParts[0];
+            if (MarketHours.GoldSetupLedgerOnly(symbol, keyParts[1],
+                pending.Value.SetupModel ?? nameof(SetupModelType.BreakoutAndRetest))) return false;
             return MarketHours.NewEntriesAllowed(symbol, now);
         }
     }
@@ -187,7 +188,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         if (parts.Length != 3 || parts[0] != "outcome") return false;
         QualificationLogEntry? entry;
         lock (_lock) entry = _entries.FirstOrDefault(e => e.Id == parts[1]);
-        return entry is not null && !MarketHours.GoldSetupLedgerOnly(entry.Symbol, entry.SetupModel) && EntryWasDelivered(entry);
+        return entry is not null && !MarketHours.GoldSetupLedgerOnly(entry.Symbol, entry.Timeframe, entry.SetupModel) && EntryWasDelivered(entry);
     }
 
     // Which outcome event (see OutcomeSignature) was last actually sent to Telegram for each entry

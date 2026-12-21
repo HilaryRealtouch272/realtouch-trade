@@ -125,6 +125,8 @@ public class SignalDeliveryTests : IDisposable
     [InlineData("BTC/USDT", "1H", SetupModelType.TrendContinuationPullback)]
     [InlineData("ETH/USDT", "15m", SetupModelType.RangeBoundaryRejection)]
     [InlineData("XAU/USD", "1H", SetupModelType.RangeBoundaryRejection)]
+    [InlineData("XAU/USD", "Daily", SetupModelType.BreakoutAndRetest)]
+    [InlineData("XAU/USD", "Daily", SetupModelType.TrendContinuationPullback)]
     public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished(string symbol, string timeframe, SetupModelType model)
     {
         var http = new Http();
