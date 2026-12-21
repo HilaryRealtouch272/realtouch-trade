@@ -526,8 +526,9 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         };
 
         return
-            $"{icon} *{entry.Symbol}* · {entry.Timeframe} · {directionIcon} {entry.Direction.ToUpperInvariant()} — *{label}*\n" +
-            $"Original setup: Entry {TelegramSignalFormatter.FormatPrice(entry.Entry)} · {levelLine}Grade {entry.Grade} ({entry.Score}/100){realized}";
+            $"{icon} *SIGNAL LEDGER* | *{entry.Symbol}* · {entry.Timeframe} · {directionIcon} {entry.Direction.ToUpperInvariant()} — *{label}*\n" +
+            $"Original setup: Entry {TelegramSignalFormatter.FormatPrice(entry.Entry)} · {levelLine}Grade {entry.Grade} ({entry.Score}/100){realized}\n" +
+            "Check the broker execution alert for live position status.";
     }
 
     // A real, generous holding window scaled to the timeframe's own candle
