@@ -48,6 +48,11 @@ public static class MarketHours
     // this set to resume alerting it.
     private static readonly HashSet<string> TelegramPaused = new(StringComparer.OrdinalIgnoreCase) { "CAKE/USDT" };
 
+    public static bool GoldSetupLedgerOnly(string symbol, string? setupModel) =>
+        string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&
+        (string.Equals(setupModel, nameof(SetupModelType.BreakoutAndRetest), StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(setupModel, nameof(SetupModelType.TrendContinuationPullback), StringComparison.OrdinalIgnoreCase));
+
     // XAU/USD alerts on 1H and above are allowed throughout market hours.
     // The morning hold below applies to other short or unknown timeframes.
     // The 15m Range Boundary Rejection exception follows regular market hours.
@@ -65,6 +70,7 @@ public static class MarketHours
 
     public static string? TelegramBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null)
     {
+        if (GoldSetupLedgerOnly(symbol, setupModel)) return "This XAU/USD strategy is ledger-only";
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";
         var isEth = string.Equals(symbol, "ETH/USDT", StringComparison.OrdinalIgnoreCase);
         if (isEth && setupModel != nameof(SetupModelType.RangeBoundaryRejection))

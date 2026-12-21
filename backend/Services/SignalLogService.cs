@@ -121,7 +121,8 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     private readonly object _lock = new();
     private DateTime UtcNow => clock?.Invoke() ?? DateTime.UtcNow;
 
-    public record EntryAlertLink(string NotificationId, bool Delivered, DateTime DetectedAtUtc, DateTime? ValidUntilUtc = null);
+    public record EntryAlertLink(string NotificationId, bool Delivered, DateTime DetectedAtUtc, DateTime? ValidUntilUtc = null,
+        string? SetupModel = null);
     private readonly string _entryAlertPath = Path.Combine(env.ContentRootPath, ".cache", "pending-entry-alerts.json");
     private readonly Dictionary<string, EntryAlertLink> _pendingEntryAlerts =
         DiskCache.Load<Dictionary<string, EntryAlertLink>>(Path.Combine(env.ContentRootPath, ".cache", "pending-entry-alerts.json")) ?? new();
@@ -149,7 +150,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             }
             else
                 _pendingEntryAlerts[EntryAlertKey(result)] = new(notificationId, delivered, result.Signal!.DetectedAtUtc,
-                    EntryAlertValidUntil(result.Signal!));
+                    EntryAlertValidUntil(result.Signal!), result.Signal!.SetupModel.ToString());
             DiskCache.Save(_entryAlertPath, _pendingEntryAlerts);
             Persist();
         }
@@ -172,8 +173,11 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
                 return entry.Status == "Open" && entry.QualifiedAtUtc <= now && entry.EntryAlertValidUntilUtc > now
                     && MarketHours.NewEntryBlockReason(entry.Symbol, entry.Timeframe, entry.Grade, now, entry.SetupModel) is null;
             var pending = _pendingEntryAlerts.FirstOrDefault(e => e.Value.NotificationId == notificationId);
-            return pending.Value is not null && pending.Value.DetectedAtUtc <= now && pending.Value.ValidUntilUtc > now
-                && MarketHours.NewEntriesAllowed(pending.Key.Split('|')[0], now);
+            if (pending.Value is null || pending.Value.DetectedAtUtc > now || pending.Value.ValidUntilUtc <= now) return false;
+            var symbol = pending.Key.Split('|')[0];
+            if (string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&
+                (pending.Value.SetupModel is null || MarketHours.GoldSetupLedgerOnly(symbol, pending.Value.SetupModel))) return false;
+            return MarketHours.NewEntriesAllowed(symbol, now);
         }
     }
 
@@ -183,7 +187,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         if (parts.Length != 3 || parts[0] != "outcome") return false;
         QualificationLogEntry? entry;
         lock (_lock) entry = _entries.FirstOrDefault(e => e.Id == parts[1]);
-        return entry is not null && EntryWasDelivered(entry);
+        return entry is not null && !MarketHours.GoldSetupLedgerOnly(entry.Symbol, entry.SetupModel) && EntryWasDelivered(entry);
     }
 
     // Which outcome event (see OutcomeSignature) was last actually sent to Telegram for each entry

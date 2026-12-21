@@ -26,6 +26,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     public bool CaptureMain(SignalResult signal, DateTime now, string? notificationId = null)
     {
         if (!signal.Triggered || signal.Grade is not ("A+" or "A" or "B")) return false;
+        if (MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.SetupModel.ToString())) return true;
         var duration = TimeframeConfig.Duration(TimeframeIntervals.ParseLabel(signal.AnalysisTimeframe) ?? Timeframe.H1);
         return Write(new("main:" + (notificationId ?? SignalIdentity.For(signal)), "main", signal.Symbol, signal.Direction.ToString(),
             signal.DetectedAtUtc, signal.DetectedAtUtc.AddMinutes(5), now + duration * 30,
@@ -98,6 +99,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     if (s.Flow == "main")
                     {
                         stillOpen = mainEntries.Any(e => e.Status == "Open" && e.EntryNotificationId == s.NotificationId &&
+                            !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.SetupModel) &&
                             e.Symbol == s.Symbol && e.Entry == s.Entry && e.Stop == s.Stop &&
                             e.Tp1 == s.Targets[0] && e.Tp2 == s.Targets[1] && e.Tp3 == s.Targets[2]);
                         receipt = mainReceipt(s.NotificationId);

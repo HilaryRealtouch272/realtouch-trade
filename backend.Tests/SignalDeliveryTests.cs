@@ -124,6 +124,7 @@ public class SignalDeliveryTests : IDisposable
     [Theory]
     [InlineData("BTC/USDT", "1H", SetupModelType.TrendContinuationPullback)]
     [InlineData("ETH/USDT", "15m", SetupModelType.RangeBoundaryRejection)]
+    [InlineData("XAU/USD", "1H", SetupModelType.RangeBoundaryRejection)]
     public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished(string symbol, string timeframe, SetupModelType model)
     {
         var http = new Http();
@@ -158,6 +159,57 @@ public class SignalDeliveryTests : IDisposable
         Assert.Equal(Now, intent.GetProperty("qualifiedAtUtc").GetDateTime());
         Assert.Equal(notificationId, intent.GetProperty("notificationId").GetString());
         Assert.Equal(symbol, intent.GetProperty("symbol").GetString());
+    }
+
+    [Theory]
+    [InlineData(SetupModelType.BreakoutAndRetest)]
+    [InlineData(SetupModelType.TrendContinuationPullback)]
+    public async Task PausedGoldSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(SetupModelType model)
+    {
+        var http = new Http();
+        var config = Config();
+        config["AutoTrading:Enabled"] = "true";
+        config["AutoTrading:FeedSigningKey"] = new string('x', 48);
+        var env = new Env(_root);
+        var notifier = new TelegramNotifier(http, config);
+        var ledger = new SignalLogService(notifier, env, NullLogger<SignalLogService>.Instance, clock: () => Now);
+        var sink = new AutoTradingSignalSink(config, NullLogger<AutoTradingSignalSink>.Instance, env);
+        var alerts = new SignalAlertService(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
+            clock: () => Now, autoTrading: sink);
+        var result = Triggered();
+        var signal = result.Signal! with { Symbol = "XAU/USD", SetupModel = model };
+        result = result with { InstrumentSymbol = signal.Symbol, Signal = signal };
+
+        await alerts.CheckAndNotifyAsync([result]);
+        await ledger.RecordAndTrackAsync([result]);
+        Assert.Equal(0, http.Calls);
+        Assert.Equal("Blocked", Assert.Single(alerts.GetStatuses()).AlertState);
+        var entry = Assert.Single(ledger.GetAll());
+        Assert.Equal("Open", entry.Status);
+        Assert.Null(entry.EntryNotificationId);
+
+        const string previousAlert = "previous-gold-alert";
+        var candidatesPath = Path.Combine(_root, ".cache", "auto-trading-candidates.json");
+        Assert.True(sink.CaptureMain(signal, Now, previousAlert));
+        Assert.False(File.Exists(candidatesPath));
+        ledger.RegisterEntryAlert(result, previousAlert, delivered: true);
+        Assert.False(ledger.EntryAllowedForDelivery(previousAlert, Now));
+
+        var previousIntent = new AutoTradingSignalSink.Intent("main:" + previousAlert, "main", entry.Symbol, entry.Direction,
+            Now, Now.AddMinutes(5), Now.AddHours(1), entry.Entry, signal.EntryZoneMin, signal.EntryZoneMax,
+            entry.Stop, [entry.Tp1, entry.Tp2, entry.Tp3], 1m, previousAlert, ContractVersion: 2);
+        DiskCache.Save(candidatesPath, new Dictionary<string, AutoTradingSignalSink.Candidate>
+        {
+            [previousIntent.Id] = new(previousIntent)
+        });
+        var receipt = new TelegramDeliveryReceipt(previousAlert, "Delivered", Now, DeliveredAtUtc: Now);
+        var feed = Path.Combine(_root, "execution-feed.json");
+        Assert.True(sink.Publish(ledger.GetAll(), [], _ => receipt, _ => null, feed, Now));
+        using var envelope = System.Text.Json.JsonDocument.Parse(File.ReadAllText(feed));
+        using var payload = System.Text.Json.JsonDocument.Parse(
+            Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));
+        Assert.Empty(payload.RootElement.GetProperty("signals").EnumerateArray());
+        Assert.Empty(payload.RootElement.GetProperty("telegramSignals").EnumerateArray());
     }
 
     [Fact]
