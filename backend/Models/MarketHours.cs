@@ -74,7 +74,7 @@ public static class MarketHours
         if (GoldSetupLedgerOnly(symbol, timeframe, setupModel)) return "This XAU/USD strategy is ledger-only";
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";
         var isEth = string.Equals(symbol, "ETH/USDT", StringComparison.OrdinalIgnoreCase);
-        if (isEth && setupModel != nameof(SetupModelType.RangeBoundaryRejection))
+        if (isEth && timeframe is not ("Daily" or "Weekly") && setupModel != nameof(SetupModelType.RangeBoundaryRejection))
             return "Only Range Boundary Rejection can alert for ETH/USDT";
         if (IsPausedGoldMorning(symbol, utc) && timeframe is not ("15m" or "1H" or "4H" or "Daily" or "Weekly"))
             return "Gold Telegram alerts pause before noon Lagos time";

@@ -120,12 +120,20 @@ public class MarketHoursTests
     [InlineData("15m")]
     [InlineData("1H")]
     [InlineData("4H")]
-    [InlineData("Daily")]
-    [InlineData("Weekly")]
-    public void EthAlertsAllowOnlyRangeBoundaryRejection(string timeframe)
+    public void IntradayEthAlertsAllowOnlyRangeBoundaryRejection(string timeframe)
     {
         Assert.Null(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "RangeBoundaryRejection"));
         Assert.NotNull(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "TrendContinuationPullback"));
+    }
+
+    [Theory]
+    [InlineData("Daily")]
+    [InlineData("Weekly")]
+    public void HigherTimeframeEthAlertsAllowQualifiedTrendAndBreakoutSetups(string timeframe)
+    {
+        Assert.Null(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "RangeBoundaryRejection"));
+        Assert.Null(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "TrendContinuationPullback"));
+        Assert.Null(MarketHours.NewEntryBlockReason("ETH/USDT", timeframe, "A+", AWeekdayNoon, "BreakoutAndRetest"));
     }
 
     [Theory]
@@ -168,7 +176,7 @@ public class MarketHoursTests
 
     // Owner decision, temporary: these symbols are paused on Telegram entirely.
     [Theory]
-    [InlineData("ETH/USDT")]
+    [InlineData("CAKE/USDT")]
     public void PausedSymbolsAreHeldBackOnTelegramAtEveryTimeframeAndGrade(string symbol)
     {
         Assert.False(MarketHours.TelegramAllowed(symbol, "1H", "A+", AWeekdayNoon));

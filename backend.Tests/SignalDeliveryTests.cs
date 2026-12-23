@@ -124,6 +124,8 @@ public class SignalDeliveryTests : IDisposable
     [Theory]
     [InlineData("BTC/USDT", "1H", SetupModelType.TrendContinuationPullback)]
     [InlineData("ETH/USDT", "15m", SetupModelType.RangeBoundaryRejection)]
+    [InlineData("ETH/USDT", "Daily", SetupModelType.TrendContinuationPullback)]
+    [InlineData("ETH/USDT", "Weekly", SetupModelType.BreakoutAndRetest)]
     [InlineData("XAU/USD", "1H", SetupModelType.RangeBoundaryRejection)]
     [InlineData("XAU/USD", "Daily", SetupModelType.BreakoutAndRetest)]
     [InlineData("XAU/USD", "Daily", SetupModelType.TrendContinuationPullback)]
