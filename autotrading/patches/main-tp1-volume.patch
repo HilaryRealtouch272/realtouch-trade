@@ -1,0 +1,50 @@
+diff --git a/autotrading/exness_worker.py b/autotrading/exness_worker.py
+--- a/autotrading/exness_worker.py
++++ b/autotrading/exness_worker.py
+@@ -359,12 +359,19 @@
+         if (fixed and broker_minimum is not None
+                 and math.isclose(positive(info.volume_min), broker_minimum, rel_tol=0, abs_tol=1e-9)):
+             volumes = [max(v, broker_minimum) for v in volumes]
++        larger_main_volume = self.larger_main_volume() if partial_target is not None else None
++        if (larger_main_volume is not None
++                and (broker_minimum is None or larger_main_volume <= broker_minimum
++                     or broker_minimum == .10)
++                and (math.isclose(info.volume_min, .10) or math.isclose(info.volume_step, .10))):
++            # The profile's larger MAIN total covers both broker-valid exit slices.
++            volumes[0] = larger_main_volume
+         if any(abs(v / info.volume_step - round(v / info.volume_step)) > 1e-7 for v in volumes):
+             raise Blocked(f"Requested lot sizes {volumes} do not match broker lot step {info.volume_step}")
+         if any(v < positive(info.volume_min) or v > positive(info.volume_max) for v in volumes):
+             raise Blocked(f"Requested lot sizes {volumes} are outside broker minimum/maximum: "
+                           f"min={info.volume_min}, max={info.volume_max}, step={info.volume_step}")
+-        if partial_target is not None and not self.can_partially_close(volumes[0], self.c["mainTp1Lots"], info):
++        if partial_target is not None and not self.can_partially_close(volumes[0], self.main_tp1_volume(volumes[0]), info):
+             raise Blocked("Broker volume minimum or step does not allow the configured MAIN TP1 exit")
+         planned = sum(volumes) * abs(loss)
+         if not fixed and self.risk(positions) + planned > a.equity * self.c["maxOpenRiskPercent"] / 100:
+@@ -405,6 +412,16 @@
+         return all(part > 0 and part + 1e-9 >= minimum
+                    and math.isclose(part / step, round(part / step), rel_tol=0, abs_tol=1e-7)
+                    for part in (close_volume, volume - close_volume))
++
++    def larger_main_volume(self):
++        approved = {"224261755": .02, "482184079": .03}.get(str(self.c.get("expectedLogin")))
++        if (approved is not None and self.c["mode"] == "live"
++                and self.c["mainFixedLots"] == approved and self.c["mainTp1Lots"] == .01):
++            return round(approved * 10, 8)
++        return None
++
++    def main_tp1_volume(self, entry_volume):
++        return .10 if entry_volume == self.larger_main_volume() else self.c["mainTp1Lots"]
+ 
+     def entry_drift_exceeded(self, signal, price):
+         if self.telegram_execution:
+@@ -482,7 +499,7 @@
+                         or direction * (request["tp"] - closing) < distance):
+                     raise Blocked("Broker quote crossed or approached the original stop or TP2 before submission")
+                 tp1 = round(round(s["targets"][0] / grid) * grid, info.digits)
+-                close_volume = self.c["mainTp1Lots"]
++                close_volume = self.main_tp1_volume(request["volume"])
+                 if 0 < direction * (tp1 - closing) < direction * (request["tp"] - closing):
+                     if not self.can_partially_close(request["volume"], close_volume, info):
+                         raise Blocked("Broker volume rules changed before the configured MAIN TP1 exit could be applied")
