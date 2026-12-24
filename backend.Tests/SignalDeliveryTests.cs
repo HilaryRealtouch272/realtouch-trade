@@ -107,6 +107,36 @@ public class SignalDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task BrokerClosedSetupAllowsANewSameDirectionTelegramAlertWithoutReplayingTheOldOne()
+    {
+        var http = new Http();
+        var env = new Env(_root);
+        var notifier = new TelegramNotifier(http, Config());
+        SignalLogService Ledger() => new(notifier, env, NullLogger<SignalLogService>.Instance, clock: () => Now);
+        SignalAlertService Alerts(SignalLogService ledger) => new(notifier, ledger, env,
+            NullLogger<SignalAlertService>.Instance, clock: () => Now);
+        var result = Triggered();
+        var originalLedger = Ledger();
+        await Alerts(originalLedger).CheckAndNotifyAsync([result]);
+        await originalLedger.RecordAndTrackAsync([result]);
+        var original = Assert.Single(originalLedger.GetAll());
+        DiskCache.Save(Path.Combine(_root, ".cache", "signal-log.json"), new[]
+        {
+            original with { Status = "Tp2Hit", BrokerClosedAtUtc = Now }
+        });
+
+        var ledger = Ledger();
+        var alerts = Alerts(ledger);
+        await alerts.CheckAndNotifyAsync([result]);
+        Assert.Equal(1, http.Calls);
+        Assert.False(ledger.EntryAllowedForDelivery(original.EntryNotificationId!, Now));
+        var fresh = result with { Signal = result.Signal! with { SourceSetupId = "new-long" } };
+        await alerts.CheckAndNotifyAsync([fresh]);
+        Assert.Equal(2, http.Calls);
+        Assert.NotEqual(original.EntryNotificationId, Assert.Single(alerts.GetStatuses()).NotificationId);
+    }
+
+    [Fact]
     public async Task StaleSignalIsBlockedBeforeTelegramAndNeverCreatesExecutionIntent()
     {
         var http=new Http();var config=Config();config["AutoTrading:Enabled"]="true";var env=new Env(_root);

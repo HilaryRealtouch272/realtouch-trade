@@ -98,7 +98,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     TelegramDeliveryReceipt? receipt;
                     if (s.Flow == "main")
                     {
-                        stillOpen = mainEntries.Any(e => e.Status == "Open" && e.EntryNotificationId == s.NotificationId &&
+                        stillOpen = mainEntries.Any(e => e.Status == "Open" && e.BrokerClosedAtUtc is null && e.EntryNotificationId == s.NotificationId &&
                             !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel) &&
                             e.Symbol == s.Symbol && e.Entry == s.Entry && e.Stop == s.Stop &&
                             e.Tp1 == s.Targets[0] && e.Tp2 == s.Targets[1] && e.Tp3 == s.Targets[2]);

@@ -95,7 +95,8 @@ public record QualificationLogEntry(
     DateTime? ConfirmationCandleUtc = null,
     string? EntryNotificationId = null,
     bool EntryAlertDelivered = false,
-    DateTime? EntryAlertValidUntilUtc = null
+    DateTime? EntryAlertValidUntilUtc = null,
+    DateTime? BrokerClosedAtUtc = null
 );
 
 // A permanent ledger of every real qualification (grade B or better) the
@@ -170,7 +171,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         {
             var entry = _entries.FirstOrDefault(e => e.EntryNotificationId == notificationId);
             if (entry is not null)
-                return entry.Status == "Open" && entry.QualifiedAtUtc <= now && entry.EntryAlertValidUntilUtc > now
+                return entry.Status == "Open" && entry.BrokerClosedAtUtc is null && entry.QualifiedAtUtc <= now && entry.EntryAlertValidUntilUtc > now
                     && MarketHours.NewEntryBlockReason(entry.Symbol, entry.Timeframe, entry.Grade, now, entry.SetupModel) is null;
             var pending = _pendingEntryAlerts.FirstOrDefault(e => e.Value.NotificationId == notificationId);
             if (pending.Value is null || pending.Value.DetectedAtUtc > now || pending.Value.ValidUntilUtc <= now) return false;
@@ -218,7 +219,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     private static Dictionary<string, string> InitOpenKeys(List<QualificationLogEntry> entries)
     {
         var map = new Dictionary<string, string>();
-        foreach (var e in entries.Where(e => IsOpenStatus(e.Status)))
+        foreach (var e in entries.Where(e => IsOpenStatus(e.Status) && e.BrokerClosedAtUtc is null))
             map[Key(e.Symbol, e.Timeframe)] = e.Id;
         return map;
     }
@@ -233,7 +234,6 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     public async Task RecordAndTrackAsync(IEnumerable<OrchestratorResult> results)
     {
         var resultList = results.ToList();
-        var changed = new List<QualificationLogEntry>();
         // The 15m candles fetched this scan are the finest available: they let a
         // coarser trade settle which of a stop and a target came first inside
         // one candle, instead of falling back to the conservative guess.
@@ -246,8 +246,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         {
             foreach (var result in resultList)
             {
-                var updated = UpdatePerformanceLocked(result, fineBySymbol.GetValueOrDefault(result.InstrumentSymbol), fineByEntry);
-                if (updated is not null) changed.Add(updated);
+                UpdatePerformanceLocked(result, fineBySymbol.GetValueOrDefault(result.InstrumentSymbol), fineByEntry);
             }
 
             // A 15m result is fresh for EVERY open trade on that symbol, not
@@ -262,7 +261,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             // runs the other way (a stale Daily/Weekly close checking a
             // fast trade), since that price could be hours to days old.
             foreach (var result in resultList.Where(r => r.Timeframe == "15m" && (r.Candles is { Count: > 0 } || r.LivePrice.HasValue)))
-                changed.AddRange(PropagateFastPriceToOtherTimeframesLocked(result.InstrumentSymbol, result.Candles, result.LivePrice, result.Timeframe, fineByEntry));
+                PropagateFastPriceToOtherTimeframesLocked(result.InstrumentSymbol, result.Candles, result.LivePrice, result.Timeframe, fineByEntry);
 
             foreach (var result in resultList) RecordIfNewLocked(result);
             if (_entries.Count > MaxEntries) _entries.RemoveRange(0, _entries.Count - MaxEntries);
@@ -392,6 +391,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         // matching-direction structure event) before this becomes a tracked,
         // P&L-bearing position.
         if (!signal.Triggered) return;
+        if (IsBrokerClosedSetupLocked(result)) return;
 
         var key = Key(result.InstrumentSymbol, result.Timeframe);
         if (_openKeyToEntryId.ContainsKey(key)) return; // already tracking an open trade here
@@ -410,19 +410,11 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         _openKeyToEntryId[key] = entry.Id;
     }
 
-    // Returns the updated entry only when its Status actually changed this
-    // call (a real, notification-worthy event), null otherwise.
-    private QualificationLogEntry? UpdatePerformanceLocked(OrchestratorResult result, IReadOnlyList<Models.NormalizedCandle>? fineCandles = null,
+    private void UpdatePerformanceLocked(OrchestratorResult result, IReadOnlyList<Models.NormalizedCandle>? fineCandles = null,
         IReadOnlyDictionary<string, IReadOnlyList<Models.NormalizedCandle>>? fineByEntry = null)
     {
         var key = Key(result.InstrumentSymbol, result.Timeframe);
-        if (!_openKeyToEntryId.TryGetValue(key, out var entryId)) return null;
-
-        var index = _entries.FindIndex(e => e.Id == entryId);
-        if (index < 0) { _openKeyToEntryId.Remove(key); return null; }
-
-        var entry = _entries[index];
-        var statusBefore = entry.Status;
+        var now = UtcNow;
         // The real candle history for this scan, regardless of whether a NEW
         // candidate qualified - an open trade's stop/targets must be
         // checked on every scan it's still tracked, not only on scans where
@@ -430,45 +422,43 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         // and .Candles). Prefer the full candle sequence (catches a stop hit
         // and later reversal within the same scan gap); fall back to the
         // single scalar price when no candle list was supplied.
-        entry = fineByEntry is not null && fineByEntry.TryGetValue(entry.Id, out var oneMinute)
-            ? TradeSimulator.ApplyFineSequence(entry, oneMinute, UtcNow)
-            : result.Candles is { Count: > 0 }
-                ? ApplyCandleSequence(entry, result.Candles, UtcNow, result.Timeframe == "15m" ? null : fineCandles)
-                : ApplyPriceAndExpiry(entry, result.LivePrice, UtcNow);
-
-        _entries[index] = entry;
-        if (!IsOpenStatus(entry.Status)) _openKeyToEntryId.Remove(key);
-        return entry.Status != statusBefore ? entry : null;
+        for (var index = 0; index < _entries.Count; index++)
+        {
+            var entry = _entries[index];
+            if (entry.Symbol != result.InstrumentSymbol || entry.Timeframe != result.Timeframe || !IsOpenStatus(entry.Status)) continue;
+            entry = fineByEntry is not null && fineByEntry.TryGetValue(entry.Id, out var oneMinute)
+                ? TradeSimulator.ApplyFineSequence(entry, oneMinute, now)
+                : result.Candles is { Count: > 0 }
+                    ? ApplyCandleSequence(entry, result.Candles, now, result.Timeframe == "15m" ? null : fineCandles)
+                    : ApplyPriceAndExpiry(entry, result.LivePrice, now);
+            SaveTrackedUpdateLocked(index, key, entry);
+        }
     }
 
     // Checks a fresh price against every OTHER open entry for the same
     // symbol (any timeframe but the one this price already came from -
     // that one was just handled by UpdatePerformanceLocked above).
-    private List<QualificationLogEntry> PropagateFastPriceToOtherTimeframesLocked(string symbol, IReadOnlyList<Models.NormalizedCandle>? candles, decimal? livePrice, string sourceTimeframe,
+    private void PropagateFastPriceToOtherTimeframesLocked(string symbol, IReadOnlyList<Models.NormalizedCandle>? candles, decimal? livePrice, string sourceTimeframe,
         IReadOnlyDictionary<string, IReadOnlyList<Models.NormalizedCandle>>? fineByEntry = null)
     {
-        var changed = new List<QualificationLogEntry>();
         var now = UtcNow;
-        var sourceKey = Key(symbol, sourceTimeframe);
-        var keys = _openKeyToEntryId.Keys.Where(k => k != sourceKey && k.StartsWith(symbol + "|", StringComparison.Ordinal)).ToList();
-
-        foreach (var key in keys)
+        for (var index = 0; index < _entries.Count; index++)
         {
-            var entryId = _openKeyToEntryId[key];
-            var index = _entries.FindIndex(e => e.Id == entryId);
-            if (index < 0) { _openKeyToEntryId.Remove(key); continue; }
-
             var entry = _entries[index];
-            var statusBefore = entry.Status;
+            if (entry.Symbol != symbol || entry.Timeframe == sourceTimeframe || !IsOpenStatus(entry.Status)) continue;
             entry = fineByEntry is not null && fineByEntry.TryGetValue(entry.Id, out var oneMinute)
                 ? TradeSimulator.ApplyFineSequence(entry, oneMinute, now)
                 : candles is { Count: > 0 } ? ApplyCandleSequence(entry, candles, now) : ApplyPriceAndExpiry(entry, livePrice, now);
 
-            _entries[index] = entry;
-            if (!IsOpenStatus(entry.Status)) _openKeyToEntryId.Remove(key);
-            if (entry.Status != statusBefore) changed.Add(entry);
+            SaveTrackedUpdateLocked(index, Key(symbol, entry.Timeframe), entry);
         }
-        return changed;
+    }
+
+    private void SaveTrackedUpdateLocked(int index, string key, QualificationLogEntry entry)
+    {
+        _entries[index] = entry;
+        if (!IsOpenStatus(entry.Status) && _openKeyToEntryId.TryGetValue(key, out var id) && id == entry.Id)
+            _openKeyToEntryId.Remove(key);
     }
 
     // The simulation itself (fills, costs, partial exits, gaps, same-candle
@@ -569,7 +559,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     {
         var window = TimeframeConfig.Duration(TimeframeIntervals.ParseLabel(timeframe) ?? Timeframe.H1) * CooldownCandles;
         var now = UtcNow;
-        return _entries.Any(e => e.Symbol == symbol && e.Timeframe == timeframe && e.Direction == direction
+        return _entries.Any(e => e.Symbol == symbol && e.Timeframe == timeframe && e.Direction == direction && e.BrokerClosedAtUtc is null
             && e.ClosedAtUtc is { } closed && now - closed < window);
     }
 
@@ -578,6 +568,27 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     public bool IsInCooldown(string symbol, string timeframe, string direction)
     {
         lock (_lock) return IsInCooldownLocked(symbol, timeframe, direction);
+    }
+
+    private bool IsBrokerClosedSetupLocked(OrchestratorResult result)
+    {
+        if (result.Signal is not { } signal) return false;
+        var identity = SignalIdentity.For(signal);
+        return _entries.Any(e => e.Symbol == result.InstrumentSymbol && e.Timeframe == result.Timeframe &&
+            e.BrokerClosedAtUtc is not null && (e.SourceSetupId is { } existingId ? existingId == identity :
+                e.Direction == signal.Direction.ToString() && e.SetupModel == signal.SetupModel.ToString() &&
+                e.Entry == signal.PreferredEntry && e.Stop == signal.Stop && e.Tp1 == signal.Tp1 &&
+                e.Tp2 == signal.Tp2 && e.Tp3 == signal.Tp3));
+    }
+
+    public bool IsBrokerClosedSetup(OrchestratorResult result)
+    {
+        lock (_lock) return IsBrokerClosedSetupLocked(result);
+    }
+
+    public bool IsBrokerClosedNotification(string notificationId)
+    {
+        lock (_lock) return _entries.Any(e => e.EntryNotificationId == notificationId && e.BrokerClosedAtUtc is not null);
     }
 
     public string? GetOpenDirection(string symbol, string timeframe)

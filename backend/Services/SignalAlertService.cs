@@ -68,6 +68,11 @@ public class SignalAlertService(
                     continue;
                 }
                 var signal = result.Signal!;
+                if (signalLog.IsBrokerClosedSetup(result))
+                {
+                    Record(result, "Already announced", "This setup has already closed at the broker");
+                    continue;
+                }
                 if (signal.DetectedAtUtc > UtcNow || SignalLogService.EntryAlertValidUntil(signal) <= UtcNow)
                 {
                     Record(result, "Stale entry blocked", "Entry expired before Telegram delivery; no new announcement");
@@ -104,6 +109,8 @@ public class SignalAlertService(
                 lock (_lock)
                 {
                     _lastAlerted.TryGetValue(key, out var previous);
+                    if (previous?.NotificationId is { } priorId && signalLog.IsBrokerClosedNotification(priorId))
+                        previous = null;
                     var same = previous is not null && previous.Direction == signal.Direction.ToString() &&
                         previous.SetupModel == signal.SetupModel.ToString() && previous.Grade == signal.Grade;
                     duplicate = same && previous!.Accepted;

@@ -83,6 +83,30 @@ public class SignalLogServiceOpenDirectionTests : IDisposable
     }
 
     [Fact]
+    public async Task BrokerClosedLedgerRowKeepsTrackingWithoutBlockingANewSetup()
+    {
+        var service = NewService();
+        var original = QualifyingResult("XAU/USD", "1H", "Long");
+        await service.RecordAndTrackAsync(new[] { original });
+        var entry = Assert.Single(service.GetAll());
+        DiskCache.Save(Path.Combine(_tempRoot, ".cache", "signal-log.json"), new[]
+        {
+            entry with { Status = "Tp2Hit", Tp1HitAtUtc = Now, Tp2HitAtUtc = Now, BrokerClosedAtUtc = Now }
+        });
+
+        var nextScan = NewService();
+        Assert.Null(nextScan.GetOpenDirection("XAU/USD", "1H"));
+        await nextScan.RecordAndTrackAsync(new[] { original });
+        Assert.Single(nextScan.GetAll());
+        var fresh = original with { Signal = original.Signal! with { SourceSetupId = "new-setup", Tp1 = 160, Tp2 = 170, Tp3 = 180 } };
+        await nextScan.RecordAndTrackAsync(new[] { fresh });
+        Assert.Equal("Long", nextScan.GetOpenDirection("XAU/USD", "1H"));
+        await nextScan.RecordAndTrackAsync(new[] { new OrchestratorResult(false, null, null, "XAU/USD", "1H", LivePrice: 141m) });
+        Assert.Contains(nextScan.GetAll(), row => row.Id == entry.Id && row.Status == "Tp3Hit" && row.BrokerClosedAtUtc == Now);
+        Assert.Equal("Long", nextScan.GetOpenDirection("XAU/USD", "1H"));
+    }
+
+    [Fact]
     public async Task AnOpenTradeStillGetsStoppedOutOnAScanWhereNoNewCandidateQualifies()
     {
         // Regression: a real production trade (XAU/USD) hit its stop but
