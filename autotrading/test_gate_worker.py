@@ -1,0 +1,64 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import unittest
+from unittest.mock import Mock
+
+from gate_worker import GateError, plan, validate_intent
+
+
+class GateWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+        self.signal = {
+            "id": "main:signal", "flow": "main", "symbol": "SOL/USDT", "side": "Short",
+            "qualifiedAtUtc": self.now.isoformat(),
+            "entryDeadlineUtc": (self.now + timedelta(minutes=5)).isoformat(),
+            "closeByUtc": (self.now + timedelta(hours=1)).isoformat(),
+            "entry": 60, "stop": 62, "targets": [59, 58, 57], "riskMultiplier": 1,
+        }
+        self.config = {"maxEntryDriftBps": 25, "cfdSymbolSuffix": "",
+                       "markets": {"SOL/USDT": {"size": "2"}, "XAU/USD": {"size": "0.01", "sizeStep": "0.01"}}}
+        self.client = Mock()
+
+    def test_rejects_signals_before_activation_or_after_entry_deadline(self):
+        with self.assertRaises(GateError):
+            validate_intent(self.signal, self.now, self.now + timedelta(seconds=1))
+        with self.assertRaises(GateError):
+            validate_intent(self.signal, self.now + timedelta(minutes=5), self.now)
+
+    def test_futures_short_has_bounded_ioc_and_native_protection(self):
+        self.client.request.side_effect = [
+            {"order_price_round": "0.01", "order_size_min": "1", "order_size_max": "100"},
+            {"bids": [{"p": "59.92"}]},
+        ]
+        path, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertEqual("/futures/usdt/orders", path)
+        self.assertEqual(("SOL_USDT", "-2", "ioc", "59.85"),
+                         (body["contract"], body["size"], body["tif"], body["price"]))
+        self.assertEqual((Decimal(62), Decimal(58)),
+                         (Decimal(body["tpsl_sl_trigger_price"]), Decimal(body["tpsl_tp_trigger_price"])))
+
+    def test_cfd_short_uses_sell_side_and_attaches_stop_and_target(self):
+        self.signal["symbol"] = "XAU/USD"
+        self.client.request.side_effect = [
+            {"data": {"list": [{"symbol": "XAUUSD", "price_precision": 2,
+                                "min_order_volume": "0.01", "max_order_volume": "10"}]}},
+            {"data": {"status": "open", "bid_price": "60.01"}},
+        ]
+        path, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertEqual("/tradfi/orders", path)
+        self.assertEqual(("XAUUSD", 1, "0.01", "62.00", "58.00"),
+                         (body["symbol"], body["side"], body["volume"], body["price_sl"], body["price_tp"]))
+
+    def test_futures_does_not_round_position_size_up_to_broker_minimum(self):
+        self.config["markets"]["SOL/USDT"]["size"] = "0.9"
+        self.client.request.side_effect = [
+            {"order_price_round": "0.01", "order_size_min": "1", "order_size_max": "100"},
+            {"bids": [{"p": "59.92"}]},
+        ]
+        with self.assertRaisesRegex(GateError, "size"):
+            plan(self.client, self.config, self.signal, self.now, self.now)
+
+
+if __name__ == "__main__":
+    unittest.main()

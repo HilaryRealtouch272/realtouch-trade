@@ -117,8 +117,14 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                         telegramApproved.Add(delivered with { EntryPolicy = "telegram", EntryDeadlineUtc = s.CloseByUtc });
                 }
             }
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, generatedAtUtc = now,
-                signals = approved, telegramSignals = telegramApproved }, Json);
+            var streams = new Dictionary<string, object>
+            {
+                ["version"] = 1, ["generatedAtUtc"] = now,
+                ["signals"] = approved, ["telegramSignals"] = telegramApproved
+            };
+            if (config.GetValue<bool>("AutoTrading:GateEnabled"))
+                streams["gateSignals"] = GateIntents(mainEntries, vtbEntries, now);
+            var payload = JsonSerializer.SerializeToUtf8Bytes(streams, Json);
             var signedBytes = Encoding.UTF8.GetBytes("realtouch-demo-feed-v1\n").Concat(payload).ToArray();
             var signature = Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), signedBytes)).ToLowerInvariant();
             var envelope = JsonSerializer.Serialize(new { payload = Convert.ToBase64String(payload), signature }, Json);
@@ -133,5 +139,29 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
             logger.LogError(ex, "Demo execution feed unavailable; no new broker entry is authorized");
             return false;
         }
+    }
+
+    private static Intent[] GateIntents(IReadOnlyList<QualificationLogEntry> mainEntries,
+        IReadOnlyList<VtbSignalService.VtbLogEntry> vtbEntries, DateTime now)
+    {
+        // The ledger is the scanner's entry confirmation. Gate does not depend on Telegram delivery.
+        var main = mainEntries.Where(e => e.Status == "Open" && e.BrokerClosedAtUtc is null
+            && !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel)
+            && e.QualifiedAtUtc <= now && e.QualifiedAtUtc.AddMinutes(5) > now
+            && e.TrackingExpiryUtc > now && MarketHours.NewEntriesAllowed(e.Symbol, now))
+            .Select(e => new Intent("main:" + e.Id, "main", e.Symbol, e.Direction, e.QualifiedAtUtc,
+                e.QualifiedAtUtc.AddMinutes(5), e.TrackingExpiryUtc, e.Entry, e.Entry, e.Entry, e.Stop,
+                [e.Tp1, e.Tp2, e.Tp3], 1m));
+        var vtb = vtbEntries.Where(e => e.Status == "Open" && e.ExitMode != SpxTrendRules.ExitMode
+            && !e.HiddenFromLedger && e.Target > 0 && MarketHours.NewEntriesAllowed(e.Symbol, now))
+            .Select(e =>
+            {
+                var confirmed = e.ConfirmedAtUtc ?? e.EntryTimeUtc.AddDays(1);
+                return new Intent("vtb:" + e.Id, "vtb", e.Symbol, e.Side, confirmed, confirmed.AddMinutes(15),
+                    confirmed.AddDays(VtbRules.TimeExitDays), e.EntryRef, e.EntryRef, e.EntryRef, e.Stop,
+                    [e.Target], e.RiskMultiplier);
+            })
+            .Where(e => e.QualifiedAtUtc <= now && e.EntryDeadlineUtc > now);
+        return main.Concat(vtb).OrderByDescending(e => e.QualifiedAtUtc).Take(512).ToArray();
     }
 }
