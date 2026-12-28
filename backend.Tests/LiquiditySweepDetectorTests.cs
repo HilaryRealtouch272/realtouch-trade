@@ -6,6 +6,36 @@ namespace RealtouchSmartTrade.Tests;
 
 public class LiquiditySweepDetectorTests
 {
+    [Theory]
+    [InlineData(SetupDirection.Long, 1)]
+    [InlineData(SetupDirection.Short, 1)]
+    [InlineData(SetupDirection.Long, 8)]
+    [InlineData(SetupDirection.Short, 8)]
+    public void ReversalScoreUsesTheConfirmedSweepCandlesWickBeyondThePivot(SetupDirection direction, int wickDepth)
+    {
+        var isLong = direction == SetupDirection.Long;
+        var bars = Enumerable.Repeat((100m, 102m, 98m, 100m), 24).ToArray();
+        var pivotPrice = isLong ? 98m : 102m;
+        bars[18] = isLong
+            ? (100m, 102m, pivotPrice - wickDepth, 100m)
+            : (100m, pivotPrice + wickDepth, 98m, 100m);
+        var candles = CandleFixtures.FromOhlc(bars.ToList(), Timeframe.Daily);
+        var pivot = new Pivot(12, candles[12].OpenTimeUtc, pivotPrice,
+            isLong ? PivotType.Low : PivotType.High, candles[14].CloseTimeUtc);
+        var sweep = new LiquiditySweep(isLong ? SweepDirection.Bullish : SweepDirection.Bearish,
+            pivotPrice, candles[18].CloseTimeUtc, Timeframe.Daily, pivot);
+        var choch = new StructureEvent(isLong ? StructureEventType.BullishChoch : StructureEventType.BearishChoch,
+            candles[19].CloseTimeUtc, 100m, pivot);
+        var structure = new StructureResult(new[] { choch }, isLong ? TrendState.Bullish : TrendState.Bearish);
+
+        var evidence = ModelEvidenceBuilder.BuildReversal(candles, structure, new[] { sweep }, [], [], [], direction);
+
+        var atr = Indicators.Atr(candles, 14)[^1]!.Value;
+        var expectedQuality = Math.Min(1m, wickDepth / (atr * 0.5m));
+        Assert.True(evidence.SweepConfirmed);
+        Assert.Equal(expectedQuality, evidence.SweepQuality);
+    }
+
     [Fact]
     public void DetectsABullishSweepWhenPriceWicksBelowAConfirmedLowThenClosesBackAboveWithFollowThrough()
     {

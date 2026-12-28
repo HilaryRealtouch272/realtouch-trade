@@ -351,7 +351,9 @@ public class SignalOrchestrator(
         var pass1 = DetectPass1();
         if (pass1 is null)
             return new StrategyEvaluation(model, StrategyVersion, false, false, 0, "No setup", ThresholdFor(model),
-                Array.Empty<ConfluenceFamilyScore>(), new[] { ReasonCode.TREND_CONDITION_NOT_CONFIRMED }, Array.Empty<ReasonCode>(), null);
+                Array.Empty<ConfluenceFamilyScore>(),
+                new[] { model == SetupModelType.BreakoutAndRetest ? ReasonCode.BREAKOUT_NOT_CONFIRMED : ReasonCode.TREND_CONDITION_NOT_CONFIRMED },
+                Array.Empty<ReasonCode>(), null);
 
         var direction = pass1.Direction;
         if (!scan.Htf.TryGetValue(direction, out var htfAlignment))

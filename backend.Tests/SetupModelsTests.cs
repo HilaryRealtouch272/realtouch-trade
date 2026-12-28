@@ -49,22 +49,58 @@ public class SetupModelsTests
     }
 
     [Fact]
-    public void BreakoutAndRetestNeverReturnsNullRegardlessOfTheCurrentConditionSnapshot()
+    public void BreakoutAndRetestDetectsABreakInATrendingMarket()
     {
         // Fixed real audit finding: detection previously required the
         // CURRENT single-scan Market Condition to still equal Breakout, but
         // that label only lasts ~3 candles after a real break - by the time
         // a retest develops the condition has already relabeled as
         // Trending/Ranging, and detection was silently lost. This no longer
-        // takes a condition parameter at all - it searches structure
-        // history directly and always returns a candidate (Met or NotMet),
-        // never null, matching every other model's "never silently return
-        // nothing" contract.
+        // takes a condition parameter at all and searches structure history directly.
         var ctx = BuildUptrendContext();
 
         var result = SetupModels.EvaluateBreakoutAndRetest(ctx.candles, Timeframe.Daily, ctx.structure, ctx.obs, ctx.fvgs);
 
         Assert.NotNull(result);
+    }
+
+    [Fact]
+    public void BreakoutAndRetestDoesNotReportDetectionWithoutABreak()
+    {
+        var candles = CandleFixtures.FromOhlc(Enumerable.Repeat((100m, 102m, 98m, 100m), 24));
+        var structure = new StructureResult([], TrendState.Unknown);
+
+        var result = SetupModels.EvaluateBreakoutAndRetest(candles, Timeframe.Daily, structure, [], []);
+
+        Assert.Null(result);
+    }
+
+    [Theory]
+    [InlineData(SetupDirection.Long, true)]
+    [InlineData(SetupDirection.Long, false)]
+    [InlineData(SetupDirection.Short, true)]
+    [InlineData(SetupDirection.Short, false)]
+    public void BreakoutContinuationRequiresARetestBetweenTheTwoBreaks(SetupDirection direction, bool retests)
+    {
+        var isLong = direction == SetupDirection.Long;
+        var bars = Enumerable.Repeat(isLong ? (108m, 109m, 107m, 108m) : (92m, 93m, 91m, 92m), 24).ToArray();
+        if (retests)
+            bars[19] = isLong ? (108m, 109m, 100m, 102m) : (92m, 100m, 91m, 98m);
+        var candles = CandleFixtures.FromOhlc(bars);
+        var bosType = isLong ? StructureEventType.BullishBos : StructureEventType.BearishBos;
+        var pivotType = isLong ? PivotType.High : PivotType.Low;
+        var originalPivot = new Pivot(10, candles[10].OpenTimeUtc, 100m, pivotType, candles[12].CloseTimeUtc);
+        var nextPivot = new Pivot(18, candles[18].OpenTimeUtc, isLong ? 107m : 93m, pivotType, candles[20].CloseTimeUtc);
+        var firstBreak = new StructureEvent(bosType, candles[17].CloseTimeUtc, bars[17].Item4, originalPivot);
+        var secondBreak = new StructureEvent(bosType, candles[21].CloseTimeUtc, bars[21].Item4, nextPivot);
+        var structure = new StructureResult([firstBreak, secondBreak], isLong ? TrendState.Bullish : TrendState.Bearish);
+
+        var evidence = ModelEvidenceBuilder.BuildBreakout(candles, Timeframe.Daily, structure, [], [], direction);
+        var score = ModelScoring.ScoreBreakoutAndRetest(evidence, false, null, null, null);
+
+        Assert.Equal(secondBreak.CandleTimeUtc, evidence.BreakoutCandleTimeUtc);
+        Assert.Equal(retests, evidence.ContinuationConfirmed);
+        Assert.Equal(retests ? 15 : 0, Assert.Single(score.Families, family => family.Family == "Rejection or continuation confirmation").Points);
     }
 
     [Fact]

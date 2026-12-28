@@ -107,6 +107,24 @@ public class ModelScoringTests
         Assert.True(result.TotalScore >= 78, $"Expected >=78, got {result.TotalScore}");
     }
 
+    [Theory]
+    [InlineData(0, 20)]
+    [InlineData(3, 14)]
+    [InlineData(10, 0)]
+    public void RangeQualityScoresLaterClosesAgainstEarlierBounds(int outsideCloses, int expectedPoints)
+    {
+        var bars = Enumerable.Repeat((100m, 105m, 95m, 100m), 20).ToArray();
+        for (var i = 0; i < outsideCloses; i++)
+            bars[10 + i] = i % 2 == 0 ? (100m, 107m, 99m, 106m) : (100m, 101m, 93m, 94m);
+        var candles = CandleFixtures.FromOhlc(bars);
+
+        var evidence = ModelEvidenceBuilder.BuildRange(candles, [], new StructureResult([], TrendState.Unknown), SetupDirection.Long);
+        var score = ModelScoring.ScoreRangeBoundaryRejection(evidence, null, null, null);
+
+        Assert.True(evidence.RangeEstablished);
+        Assert.Equal(expectedPoints, Assert.Single(score.Families, family => family.Family == "Confirmed range quality").Points);
+    }
+
     [Fact]
     public void EveryModelsFamilyWeightsSumToExactlyOneHundred()
     {

@@ -30,7 +30,7 @@ public record ReversalEvidence(
 
 public record RangeEvidence(
     bool RangeEstablished,
-    decimal RangeQualityRatio,        // 0..1: how many of the lookback window's closes actually respected the range
+    decimal RangeQualityRatio,        // 0..1: fraction of recent closes within the earlier range
     bool NearBoundaryNotEquilibrium,
     bool BoundarySweepOrRejection,
     bool LowerTimeframeConfirmation,
@@ -64,12 +64,14 @@ public static class ModelEvidenceBuilder
         var lookbackStart = completed[Math.Max(0, completed.Count - DetectionLookbackCandles)].OpenTimeUtc;
 
         var isLong = direction == SetupDirection.Long;
-        var breakEvent = structure.Events
+        var recentEvents = structure.Events
             .Where(e => e.CandleTimeUtc >= lookbackStart)
-            .Where(e => isLong ? e.Type is StructureEventType.BullishBos : e.Type is StructureEventType.BearishBos)
-            .OrderByDescending(e => e.CandleTimeUtc)
-            .FirstOrDefault();
-        if (breakEvent is null || atr is null) return new(false, null, 0, 0, false, false, false);
+            .OrderBy(e => e.CandleTimeUtc)
+            .ToList();
+        var breakoutType = isLong ? StructureEventType.BullishBos : StructureEventType.BearishBos;
+        var breakoutIndex = recentEvents.FindLastIndex(e => e.Type == breakoutType);
+        if (breakoutIndex < 0 || atr is null) return new(false, null, 0, 0, false, false, false);
+        var breakEvent = recentEvents[breakoutIndex];
 
         var breakCandle = completed.FirstOrDefault(c => c.CloseTimeUtc == breakEvent.CandleTimeUtc);
         if (breakCandle is null) return new(false, breakEvent.CandleTimeUtc, 0, 0, false, false, false);
@@ -84,17 +86,31 @@ public static class ModelEvidenceBuilder
             Math.Abs(lastClose - breakEvent.BrokenPivot.Price) <= retestTolerance ||
             NearAnyZone(lastClose, orderBlocks, fvgs, direction, retestTolerance);
 
-        var continuationEvent = structure.Events
-            .Where(e => e.CandleTimeUtc > breakEvent.CandleTimeUtc)
-            .Any(e => isLong ? e.Type is StructureEventType.BullishBos or StructureEventType.BullishChoch
-                             : e.Type is StructureEventType.BearishBos or StructureEventType.BearishChoch);
+        // The latest BOS can itself confirm the preceding breakout after a retest.
+        // Keep it as the entry anchor and award continuation only for an ordered sequence.
+        var continuationType = isLong ? StructureEventType.BullishChoch : StructureEventType.BearishChoch;
+        bool RetestedBefore(StructureEvent breakout, StructureEvent confirmation)
+        {
+            var level = breakout.BrokenPivot.Price;
+            return completed.Any(c => c.CloseTimeUtc > breakout.CandleTimeUtc
+                && c.CloseTimeUtc < confirmation.CandleTimeUtc
+                && (isLong
+                    ? c.Low <= level + retestTolerance && c.Close >= level
+                    : c.High >= level - retestTolerance && c.Close <= level));
+        }
+
+        var continuationConfirmed =
+            (breakoutIndex > 0 && recentEvents[breakoutIndex - 1].Type == breakoutType
+                && RetestedBefore(recentEvents[breakoutIndex - 1], breakEvent))
+            || (breakoutIndex + 1 < recentEvents.Count && recentEvents[breakoutIndex + 1].Type == continuationType
+                && RetestedBefore(breakEvent, recentEvents[breakoutIndex + 1]));
 
         // "Clear space to opposing liquidity" - honestly approximated: the
         // breakout distance already covered is itself real, tradeable space,
         // not blocked by the level it just broke through.
         var clearSpace = atrMultiple >= BreakoutAtrMultiplier;
 
-        return new(true, breakEvent.CandleTimeUtc, bodyRatio, atrMultiple, retestReached, continuationEvent, clearSpace);
+        return new(true, breakEvent.CandleTimeUtc, bodyRatio, atrMultiple, retestReached, continuationConfirmed, clearSpace);
     }
 
     public static ReversalEvidence BuildReversal(
@@ -123,8 +139,14 @@ public static class ModelEvidenceBuilder
         var sweepQuality = 0m;
         if (matchingSweep is not null && atr is not null && atr.Value > 0)
         {
-            var distance = Math.Abs(matchingSweep.SweptLevel - matchingSweep.SweptPivot.Price);
-            sweepQuality = Math.Min(1m, distance / (atr.Value * 0.5m));
+            // SweptLevel identifies the pivot. The sweep candle's wick measures the excursion.
+            var sweepCandle = completed.Find(c => c.CloseTimeUtc == matchingSweep.SweepCandleTimeUtc);
+            if (sweepCandle is not null)
+            {
+                var pivotPrice = matchingSweep.SweptPivot.Price;
+                var distance = isLong ? pivotPrice - sweepCandle.Low : sweepCandle.High - pivotPrice;
+                sweepQuality = Math.Clamp(distance / (atr.Value * 0.5m), 0m, 1m);
+            }
         }
 
         // A close back through the swept level, on or after the sweep candle,
@@ -158,17 +180,19 @@ public static class ModelEvidenceBuilder
         var window = completed.Skip(completed.Count - rangeLookback).ToList();
         var rangeHigh = window.Max(c => c.High);
         var rangeLow = window.Min(c => c.Low);
-        var rangeWidth = rangeHigh - rangeLow;
         var equilibrium = (rangeHigh + rangeLow) / 2;
         var lastClose = completed[^1].Close;
         var atr = Indicators.Atr(completed, 14)[^1];
 
-        // Range quality: the fraction of the lookback window's closes that
-        // actually stayed inside the boundary (honest, deterministic,
-        // rewards a real contained range over one dominated by a single
-        // wide excursion that happens to define the same high/low).
-        var containedCloses = rangeWidth == 0 ? 0 : window.Count(c => c.Close >= rangeLow && c.Close <= rangeHigh);
-        var rangeQuality = window.Count == 0 ? 0 : (decimal)containedCloses / window.Count;
+        // Fix the scoring bounds before measuring containment on later closes.
+        var reference = window.Take(rangeLookback / 2).ToList();
+        var referenceHigh = reference.Max(c => c.High);
+        var referenceLow = reference.Min(c => c.Low);
+        var validation = window.Skip(reference.Count).ToList();
+        var rangeEstablished = referenceHigh > referenceLow;
+        var rangeQuality = rangeEstablished
+            ? (decimal)validation.Count(c => c.Close >= referenceLow && c.Close <= referenceHigh) / validation.Count
+            : 0m;
 
         var nearHigh = atr is not null && Math.Abs(lastClose - rangeHigh) <= atr.Value * 0.5m;
         var nearLow = atr is not null && Math.Abs(lastClose - rangeLow) <= atr.Value * 0.5m;
@@ -185,7 +209,7 @@ public static class ModelEvidenceBuilder
         var oppositeBoundary = direction == SetupDirection.Long ? rangeHigh : rangeLow;
         var spaceAvailable = atr is not null && Math.Abs(oppositeBoundary - equilibrium) >= atr.Value * 0.5m;
 
-        return new(true, rangeQuality, nearBoundary, sweepOrRejection, ltfConfirmation, spaceAvailable);
+        return new(rangeEstablished, rangeQuality, nearBoundary, sweepOrRejection, ltfConfirmation, spaceAvailable);
     }
 
     private static bool NearAnyZone(decimal price, IReadOnlyList<OrderBlock> orderBlocks, IReadOnlyList<FairValueGap> fvgs, SetupDirection direction, decimal tolerance)

@@ -191,7 +191,7 @@ public static class ModelScoring
         var families = new List<ConfluenceFamilyScore>
         {
             e.RangeEstablished
-                ? Family("Confirmed range quality", (int)Math.Round(e.RangeQualityRatio * 20), 20, $"{e.RangeQualityRatio:P0} of the lookback window respected the range")
+                ? Family("Confirmed range quality", (int)Math.Round(e.RangeQualityRatio * 20), 20, $"{e.RangeQualityRatio:P0} of recent closes stayed inside the earlier range")
                 : Family("Confirmed range quality", 0, 20, "No established range in the lookback window"),
             e.NearBoundaryNotEquilibrium
                 ? Family("Entry location near range boundary", 20, 20, "Price is near a range boundary, not equilibrium")

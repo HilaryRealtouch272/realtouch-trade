@@ -182,13 +182,7 @@ public static class SetupModels
             }
         }
 
-        if (bestEvidence is null)
-        {
-            return new SetupCandidate(SetupModelType.BreakoutAndRetest, SetupDirection.Long, timeframe, new[]
-            {
-                new RequirementCheck("A confirmed breakout BOS exists on this timeframe", RequirementStatus.NotMet)
-            });
-        }
+        if (bestEvidence is null) return null;
 
         var direction = bestDirection;
         var e = bestEvidence;
