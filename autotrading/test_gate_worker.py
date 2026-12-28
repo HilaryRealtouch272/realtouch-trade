@@ -59,6 +59,30 @@ class GateWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "size"):
             plan(self.client, self.config, self.signal, self.now, self.now)
 
+    def test_explicit_size_policy_uses_the_fractional_futures_minimum(self):
+        self.config["markets"]["SOL/USDT"] = {"size": "0.02", "sizePolicy": "minimum_or_fixed"}
+        self.client.request.side_effect = [
+            {"order_price_round": "0.01", "order_size_min": "0.1", "order_size_max": "100",
+             "enable_decimal": True},
+            {"bids": [{"p": "59.92"}]},
+        ]
+        _, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertEqual("-0.1", body["size"])
+
+    def test_explicit_cfd_size_policy_keeps_requested_lots_and_honors_higher_minimum(self):
+        self.signal.update(symbol="XAU/USD", flow="vtb", id="vtb:signal", targets=[58], riskMultiplier="0.5")
+        self.config["markets"]["XAU/USD"] = {"size": "0.02", "sizeStep": "0.01",
+                                            "sizePolicy": "minimum_or_fixed"}
+        for minimum, expected in (("0.01", "0.02"), ("0.03", "0.03")):
+            with self.subTest(minimum=minimum):
+                self.client.request.side_effect = [
+                    {"data": {"list": [{"symbol": "XAUUSD", "price_precision": 2,
+                                        "min_order_volume": minimum, "max_order_volume": "10"}]}},
+                    {"data": {"status": "open", "bid_price": "60.01"}},
+                ]
+                _, body = plan(self.client, self.config, self.signal, self.now, self.now)
+                self.assertEqual(expected, body["volume"])
+
 
 if __name__ == "__main__":
     unittest.main()

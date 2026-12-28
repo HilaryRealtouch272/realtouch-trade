@@ -35,7 +35,10 @@ submissions and leaves position sizes unset.
 Set the activation time to the intended UTC start time. Set explicit sizes
 in `markets`, keyed by scanner symbol. A Futures market uses a `size` in Gate
 contracts. A CFD market uses a `size` and a `sizeStep` in Gate's order volume
-units. Use an empty CFD suffix for ECN and `.s` for Zero-Fee if the symbols on
+units. Set `sizePolicy` to `minimum_or_fixed` for a fixed requested order
+size with the venue minimum as a fallback. Under that policy CFD size is in
+lots, Futures size is in contracts, and the strategy risk multiplier does
+not reduce the fixed order size. Use an empty CFD suffix for ECN and `.s` for Zero-Fee if the symbols on
 the account use that suffix. The example drift value is a placeholder.
 
 Run `python gate_worker.py --config PATH --preview` to inspect a fresh signed
@@ -51,8 +54,11 @@ The submission path runs one snapshot per invocation. A separate explicit
 signal before submitting. Uncertain submissions block that symbol until an
 operator reconciles them against Gate. An order acknowledgment is not a fill.
 
-Before scheduling live execution, verify the assigned sizes, account permissions,
-attached order protection and venue fill reporting. Automated position expiry,
+Before scheduling live execution, verify the assigned sizes, account permissions
+and attached order protection. `gate_beta.py` reports confirmed Futures fills
+and CFD position activity for the Gate account to Beta, using a separate
+receipt database and a seven-day maximum lookback. It includes manual Gate
+activity on the account. Automated position expiry,
 MAIN partial exits, and the targetless VTB SPX channel exit are not implemented
 by this worker. The signed Gate stream excludes VTB SPX. No Gate deployment
 or credentials are part of this repository change.

@@ -118,9 +118,11 @@ def plan(client, config, signal, now, start):
     entry, stop, target, is_long = validate_intent(signal, now, start)
     symbol = signal["symbol"]
     settings = config["markets"][symbol]
-    size = num(settings["size"]) * num(signal["riskMultiplier"])
+    multiplier = num(signal["riskMultiplier"])
+    minimum_fallback = settings.get("sizePolicy") == "minimum_or_fixed"
+    size = num(settings["size"]) * (1 if minimum_fallback else multiplier)
     drift_bps = num(config["maxEntryDriftBps"])
-    if size <= 0 or not 0 < num(signal["riskMultiplier"]) <= 1 or not 0 < drift_bps <= 100:
+    if size <= 0 or not 0 < multiplier <= 1 or not 0 < drift_bps <= 100:
         raise GateError("Invalid size, risk multiplier or entry drift")
     contract = MARKETS[symbol]
     if symbol.endswith("/USDT"):
@@ -140,9 +142,16 @@ def plan(client, config, signal, now, start):
         target = (target / tick).to_integral_value(rounding=rounding) * tick
         if not (stop < quote <= limit < target if is_long else target < limit <= quote < stop):
             raise GateError("Rounded Gate prices cannot form a protected IOC order")
-        # Whole contracts also work on markets that accept fractional contracts.
-        size = size.to_integral_value(rounding=ROUND_FLOOR)
-        if size <= 0 or not num(meta["order_size_min"]) <= size <= num(meta["order_size_max"]):
+        minimum = num(meta["order_size_min"])
+        if minimum <= 0:
+            raise GateError("Invalid Gate contract minimum")
+        step = Decimal(1)
+        if minimum_fallback and meta.get("enable_decimal") is True:
+            step = step.scaleb(min(0, minimum.normalize().as_tuple().exponent))
+        size = (size / step).to_integral_value(rounding=ROUND_FLOOR) * step
+        if minimum_fallback:
+            size = max(size, minimum)
+        if size <= 0 or not minimum <= size <= num(meta["order_size_max"]):
             raise GateError("Gate contract size is outside the venue limits")
         client_id = "t-" + hashlib.sha256(signal["id"].encode()).hexdigest()[:24]
         return FUTURES + "/orders", {"contract": contract, "size": wire(size if is_long else -size),
@@ -161,7 +170,12 @@ def plan(client, config, signal, now, start):
     if size_step <= 0:
         raise GateError("Invalid CFD size step")
     size = (size / size_step).to_integral_value(rounding=ROUND_FLOOR) * size_step
-    if size <= 0 or not num(meta["min_order_volume"]) <= size <= num(meta["max_order_volume"]):
+    minimum = num(meta["min_order_volume"])
+    if minimum <= 0:
+        raise GateError("Invalid Gate CFD minimum")
+    if minimum_fallback:
+        size = max(size, minimum)
+    if size <= 0 or not minimum <= size <= num(meta["max_order_volume"]):
         raise GateError("Gate CFD size is outside the venue limits")
     tick = Decimal(1).scaleb(-int(meta["price_precision"]))
     stop = stop.quantize(tick, rounding=ROUND_CEILING if is_long else ROUND_FLOOR)
