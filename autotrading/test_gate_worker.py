@@ -62,6 +62,7 @@ class GateWorkerTests(unittest.TestCase):
         ]
         path, body = plan(self.client, self.config, self.signal, self.now, self.now)
         self.assertEqual("/tradfi/orders", path)
+        self.client.request.assert_any_call("/tradfi/symbols/detail", {"symbols": "XAUUSD"}, private=True)
         self.assertEqual(("XAUUSD", 1, "0.01", "62.00", "58.00"),
                          (body["symbol"], body["side"], body["volume"], body["price_sl"], body["price_tp"]))
 

@@ -171,7 +171,7 @@ def plan(client, config, signal, now, start):
                                      "tpsl_sl_trigger_price": wire(stop), "tpsl_tp_trigger_price": wire(target)}
 
     contract += config["cfdSymbolSuffix"]
-    details = client.request("/tradfi/symbols/detail", {"symbols": contract})["data"]["list"]
+    details = client.request("/tradfi/symbols/detail", {"symbols": contract}, private=True)["data"]["list"]
     meta = next(item for item in details if item["symbol"] == contract)
     ticker = client.request(f"/tradfi/symbols/{contract}/tickers")["data"]
     if ticker["status"] != "open":
