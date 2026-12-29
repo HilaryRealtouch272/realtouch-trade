@@ -463,6 +463,57 @@ public class SignalDeliveryTests : IDisposable
         Assert.Equal(1, http.Calls);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("older-gold-setup")]
+    public async Task DistinctGoldSetupGetsItsOwnAlertAndExecutionIntentAfterEarlierSetupCloses(string? savedSetupId)
+    {
+        var config = Config();
+        config["AutoTrading:Enabled"] = "true";
+        var env = new Env(_root);
+        var http = new Http();
+        var notifier = new TelegramNotifier(http, config);
+        var template = Triggered("A+", SetupModelType.RangeBoundaryRejection, "15m");
+        var previous = template with
+        {
+            InstrumentSymbol = "XAU/USD",
+            Signal = template.Signal! with { Symbol = "XAU/USD", SourceSetupId = "older-gold-setup" }
+        };
+        var current = previous with { Signal = previous.Signal! with { SourceSetupId = "new-gold-setup" } };
+        var closed = SignalLogService.CreateEntry(previous, Now.AddHours(-4)) with
+        {
+            Status = "StoppedOut", ClosedAtUtc = Now.AddHours(-3),
+            EntryNotificationId = "prior-telegram-entry", EntryAlertDelivered = true
+        };
+        DiskCache.Save(Path.Combine(_root, ".cache", "signal-log.json"), new[] { closed });
+        DiskCache.Save(Path.Combine(_root, ".cache", "alert-state.json"),
+            new Dictionary<string, object>
+            {
+                ["XAU/USD|15m"] = new
+                {
+                    Direction = "Long", SetupModel = "RangeBoundaryRejection", Grade = "A+",
+                    NotificationId = "prior-telegram-entry", Accepted = true, SourceSetupId = savedSetupId
+                }
+            });
+        var ledger = new SignalLogService(notifier, env, NullLogger<SignalLogService>.Instance, clock: () => Now);
+        var sink = new AutoTradingSignalSink(config, NullLogger<AutoTradingSignalSink>.Instance, env);
+        SignalAlertService Alerts() => new(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
+            clock: () => Now, autoTrading: sink);
+
+        var alerts = Alerts();
+        await alerts.CheckAndNotifyAsync([current]);
+        var sent = Assert.Single(alerts.GetStatuses());
+        Assert.Equal("Delivered", sent.AlertState);
+        Assert.NotEqual("prior-telegram-entry", sent.NotificationId);
+        alerts = Alerts();
+        await alerts.CheckAndNotifyAsync([current]);
+        Assert.Equal("Already announced", Assert.Single(alerts.GetStatuses()).AlertState);
+        Assert.Equal(1, http.Calls);
+        var intent = Assert.Single(DiskCache.Load<Dictionary<string, AutoTradingSignalSink.Candidate>>(
+            Path.Combine(_root, ".cache", "auto-trading-candidates.json"))!);
+        Assert.Equal(sent.NotificationId, intent.Value.Signal.NotificationId);
+    }
+
     [Fact]
     public async Task SundayAndRejectedSignalsNeverEmitExecutionIntents()
     {

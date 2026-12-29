@@ -11,7 +11,8 @@ public class SignalAlertService(
     TelegramDeliveryOutbox? delivery = null, bool beta = false, Func<DateTime>? clock = null,
     AutoTradingSignalSink? autoTrading = null)
 {
-    private record AlertedState(string Direction, string SetupModel, string Grade, string? NotificationId = null, bool Accepted = true);
+    private record AlertedState(string Direction, string SetupModel, string Grade, string? NotificationId = null,
+        bool Accepted = true, string? SourceSetupId = null);
 
     private readonly string _statePath = Path.Combine(env.ContentRootPath, ".cache", "alert-state.json");
     private readonly Dictionary<string, AlertedState> _lastAlerted =
@@ -106,19 +107,24 @@ public class SignalAlertService(
                 AlertedState current;
                 string? gradeChange = null;
                 bool duplicate;
+                var setupId = SignalIdentity.For(signal);
                 lock (_lock)
                 {
                     _lastAlerted.TryGetValue(key, out var previous);
                     if (previous?.NotificationId is { } priorId && signalLog.IsBrokerClosedNotification(priorId))
                         previous = null;
+                    var previousSetupId = previous?.SourceSetupId;
+                    if (previousSetupId is null && previous?.NotificationId is { } legacyId)
+                        previousSetupId = signalLog.GetSourceSetupIdForNotification(legacyId);
                     var same = previous is not null && previous.Direction == signal.Direction.ToString() &&
-                        previous.SetupModel == signal.SetupModel.ToString() && previous.Grade == signal.Grade;
+                        previous.SetupModel == signal.SetupModel.ToString() && previous.Grade == signal.Grade &&
+                        (previousSetupId is null || previousSetupId == setupId);
                     duplicate = same && previous!.Accepted;
                     if (previous is not null && previous.Direction == signal.Direction.ToString() &&
                         previous.SetupModel == signal.SetupModel.ToString() && previous.Grade != signal.Grade)
                         gradeChange = $"{previous.Grade} → {signal.Grade}";
                     current = duplicate ? previous! : new AlertedState(signal.Direction.ToString(), signal.SetupModel.ToString(),
-                        signal.Grade, same ? previous!.NotificationId ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N"), false);
+                        signal.Grade, (same ? previous!.NotificationId : null) ?? Guid.NewGuid().ToString("N"), false, setupId);
                     if (!duplicate) _lastAlerted[key] = current;
                 }
                 if (duplicate)

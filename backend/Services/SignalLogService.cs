@@ -591,6 +591,11 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         lock (_lock) return _entries.Any(e => e.EntryNotificationId == notificationId && e.BrokerClosedAtUtc is not null);
     }
 
+    public string? GetSourceSetupIdForNotification(string notificationId)
+    {
+        lock (_lock) return _entries.FirstOrDefault(e => e.EntryNotificationId == notificationId)?.SourceSetupId;
+    }
+
     public string? GetOpenDirection(string symbol, string timeframe)
     {
         lock (_lock)
