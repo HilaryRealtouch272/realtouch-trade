@@ -34,6 +34,7 @@ public class GateSignalPublicationTests
             var file = Path.Combine(root.FullName, "feed.json");
             var noAlert = eth with { Id = "ledger-only-eth", EntryNotificationId = null };
             var blockedEth = eth with { Id = "blocked-eth", SetupModel = "LiquiditySweepReversal" };
+            var gbpSweep = blockedEth with { Id = "gbp-sweep", Symbol = "GBP/USD", EntryNotificationId = "gbp-alert" };
             var queued = eth with { Id = "queued-eth", EntryNotificationId = "queued" };
             var future = eth with { Id = "future-eth", EntryNotificationId = "future" };
             var silver = eth with { Id = "silver-test", Symbol = "XAG/USD", DataProvider = GateCfdMarketDataProvider.ProviderName };
@@ -48,7 +49,7 @@ public class GateSignalPublicationTests
                 null => null,
                 _ => new(id, "Delivered", now, DeliveredAtUtc: now)
             };
-            Assert.True(sink.Publish([eth, noAlert, blockedEth, queued, future, silver], [vtb, brent, wti],
+            Assert.True(sink.Publish([eth, noAlert, blockedEth, gbpSweep, queued, future, silver], [vtb, brent, wti],
                 Receipt, Receipt, file, now));
             using var envelope = JsonDocument.Parse(File.ReadAllText(file));
             using var decoded = JsonDocument.Parse(Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));

@@ -51,6 +51,10 @@ public static class MarketHours
     public static bool MainLedgerOnly(string symbol) => SetupCatalog.Instruments.Any(i =>
         i.Source == DataSource.GateCfd && string.Equals(i.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
 
+    public static bool LiquiditySweep15mLedgerOnly(string timeframe, string? setupModel) =>
+        string.Equals(timeframe, "15m", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(setupModel, nameof(SetupModelType.LiquiditySweepReversal), StringComparison.OrdinalIgnoreCase);
+
     public static bool GoldSetupLedgerOnly(string symbol, string timeframe, string? setupModel) =>
         string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(timeframe, "Daily", StringComparison.OrdinalIgnoreCase) &&
@@ -74,6 +78,7 @@ public static class MarketHours
 
     public static string? TelegramBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null)
     {
+        if (LiquiditySweep15mLedgerOnly(timeframe, setupModel)) return "15m Liquidity Sweep Reversal is ledger-only";
         if (GoldSetupLedgerOnly(symbol, timeframe, setupModel)) return "This XAU/USD strategy is ledger-only";
         if (MainLedgerOnly(symbol)) return $"MAIN {symbol} is ledger-only";
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";

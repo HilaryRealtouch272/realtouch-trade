@@ -28,6 +28,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     {
         if (!signal.Triggered || signal.Grade is not ("A+" or "A" or "B")) return false;
         if (MarketHours.MainLedgerOnly(signal.Symbol) ||
+            MarketHours.LiquiditySweep15mLedgerOnly(signal.AnalysisTimeframe, signal.SetupModel.ToString()) ||
             MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.AnalysisTimeframe, signal.SetupModel.ToString())) return true;
         var duration = TimeframeConfig.Duration(TimeframeIntervals.ParseLabel(signal.AnalysisTimeframe) ?? Timeframe.H1);
         return Write(new("main:" + (notificationId ?? SignalIdentity.For(signal)), "main", signal.Symbol, signal.Direction.ToString(),
@@ -103,6 +104,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     {
                         if (MarketHours.MainLedgerOnly(s.Symbol)) continue;
                         stillOpen = mainEntries.Any(e => e.Status == "Open" && e.BrokerClosedAtUtc is null && e.EntryNotificationId == s.NotificationId &&
+                            !MarketHours.LiquiditySweep15mLedgerOnly(e.Timeframe, e.SetupModel) &&
                             !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel) &&
                             e.Symbol == s.Symbol && e.Entry == s.Entry && e.Stop == s.Stop &&
                             e.Tp1 == s.Targets[0] && e.Tp2 == s.Targets[1] && e.Tp3 == s.Targets[2]);
