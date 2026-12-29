@@ -128,7 +128,8 @@ jobs:
           # the main ChatId when unset.
           Telegram__VtbChatId: ${{ secrets.TELEGRAM__VTBCHATID }}
           AutoTrading__Enabled: "true"
-          AutoTrading__GateEnabled: "true"
+          AutoTrading__GateEnabled: "false"
+          GateCfd__VtbLedgerEnabled: "true"
           AutoTrading__FeedSigningKey: ${{ secrets.AUTOTRADING_FEED_SIGNING_KEY }}
           AUTO_TRADING_OUTPUT_PATH: ${{ github.workspace }}/auto-trading-signals.json
           SIGNALS_OUTPUT_PATH: ${{ github.workspace }}/signals.json

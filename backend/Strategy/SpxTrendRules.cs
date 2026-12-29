@@ -15,8 +15,8 @@ public static class SpxTrendRules
     public static DateTime SessionDate(DateTime timestampUtc) =>
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(timestampUtc, DateTimeKind.Utc), NewYork).Date;
 
-    public static bool FreshEntry(NormalizedCandle bar, DateTime now) =>
-        bar.OpenTimeUtc.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+    public static bool FreshEntry(NormalizedCandle bar, DateTime now, DateTime? sessionDate = null) =>
+        (sessionDate ?? bar.OpenTimeUtc).DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
         && now.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
         && MarketHours.NewEntriesAllowed(Symbol, now)
         && bar.IsComplete && bar.CloseTimeUtc <= now && now - bar.CloseTimeUtc <= TimeSpan.FromMinutes(45);

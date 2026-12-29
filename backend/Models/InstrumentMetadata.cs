@@ -47,6 +47,7 @@ public static class InstrumentMetadataCatalog
         new InstrumentMetadata("XAG/USD", "metal", 2, 0.001m, MovementUnitName.Point, 0.001m, "USD", DefaultSpreadUnits: 3m, DefaultSlippageUnits: 1m),
         new InstrumentMetadata("WTI/USD", "energy", 2, 0.01m, MovementUnitName.Point, 0.01m, "USD", DefaultSpreadUnits: 4m, DefaultSlippageUnits: 1.5m),
         new InstrumentMetadata("BRENT/USD", "energy", 2, 0.01m, MovementUnitName.Point, 0.01m, "USD", DefaultSpreadUnits: 4m, DefaultSlippageUnits: 1.5m),
+        new InstrumentMetadata("SPX/USD", "index", 2, 0.01m, MovementUnitName.Point, 1m, "USD"),
         // Crypto has no "pip" concept at all - movement is reported directly
         // in quote-currency terms (section 13: "Do not call Bitcoin dollar
         // movement pips"). MovementUnitSize = 1 means "the number IS the

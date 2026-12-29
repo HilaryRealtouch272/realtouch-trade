@@ -30,7 +30,11 @@ namespace RealtouchSmartTrade.Api.Services;
 // "prior results" for gated timeframes, and dozens of full OHLC candles
 // per instrument/timeframe on every ~15-minute run would bloat both for
 // no benefit; nothing downstream of that file ever needs raw candles.
-public record OrchestratorResult(bool Success, SignalResult? Signal, string? Reason, string InstrumentSymbol, string Timeframe, IReadOnlyList<StrategyEvaluation>? AllEvaluations = null, decimal? LivePrice = null, [property: JsonIgnore] IReadOnlyList<Models.NormalizedCandle>? Candles = null);
+public record OrchestratorResult(bool Success, SignalResult? Signal, string? Reason, string InstrumentSymbol, string Timeframe, IReadOnlyList<StrategyEvaluation>? AllEvaluations = null, decimal? LivePrice = null, [property: JsonIgnore] IReadOnlyList<Models.NormalizedCandle>? Candles = null)
+{
+    public string? CandleProvider { get; init; } = Candles?.LastOrDefault()?.Provider;
+    public DateTime? LastClosedCandleUtc { get; init; } = Candles?.LastOrDefault()?.CloseTimeUtc;
+}
 
 // Wires the entire Strategy/ engine together into one real, live evaluation:
 // fetch candles -> structure/condition -> zones/sweeps/key levels -> HTF
@@ -55,7 +59,8 @@ public class SignalOrchestrator(
     // setup whose path is blocked. Off only to compare against the old behaviour.
     bool useHigherTimeframeLevels = true,
     // Shadow strategies are evaluated and recorded here, never alerted or entered.
-    ShadowCandidateStore? shadowStore = null)
+    ShadowCandidateStore? shadowStore = null,
+    SignalLogService? signalLog = null)
 {
     private DateTime Now() => clock?.Invoke() ?? DateTime.UtcNow;
 
@@ -139,6 +144,7 @@ public class SignalOrchestrator(
         DataSource.TwelveData => providers.First(p => p.Name == "Twelve Data"),
         DataSource.Coinbase => providers.First(p => p.Name == "Coinbase"),
         DataSource.Yahoo => providers.First(p => p.Name == "Yahoo"),
+        DataSource.GateCfd => providers.First(p => p.Name == GateCfdMarketDataProvider.ProviderName),
         _ => throw new ArgumentOutOfRangeException(nameof(source))
     };
 
@@ -162,6 +168,11 @@ public class SignalOrchestrator(
         var timeframeLabel = TimeframeIntervals.Label(displayTimeframe);
         try
         {
+            // Finish pre-existing WTI paper positions on their original feed before switching.
+            var trackingLegacyWti = instrument.Source == DataSource.GateCfd && instrument.Symbol == "WTI/USD" &&
+                signalLog?.HasTrackedPositionOnAnotherFeed(instrument.Symbol, GateCfdMarketDataProvider.ProviderName) == true;
+            if (trackingLegacyWti)
+                instrument = instrument with { Source = DataSource.Yahoo, FeedSymbol = "CL=F" };
             var provider = SelectProvider(instrument.Source);
             var providerSymbol = BuildProviderSymbol(instrument);
             var mainCandles = await provider.GetCandlesAsync(instrument.Symbol, providerSymbol, displayTimeframe);
@@ -174,6 +185,9 @@ public class SignalOrchestrator(
             // wait until only the success path needs it.
             var completedCandles = mainCandles.Where(c => c.IsComplete).OrderBy(c => c.OpenTimeUtc).ToList();
             var lastPrice = completedCandles[^1].Close;
+            if (trackingLegacyWti)
+                return new OrchestratorResult(false, null, "Tracking existing WTI entries on their original feed",
+                    instrument.Symbol, timeframeLabel, LivePrice: lastPrice, Candles: completedCandles);
 
             var structure = StructureAnalyzer.Analyze(mainCandles, displayTimeframe);
             var condition = MarketConditionClassifier.Classify(mainCandles, displayTimeframe, structure);
@@ -248,7 +262,7 @@ public class SignalOrchestrator(
                 ? RiskSizing.DefaultRiskPercent(effectiveGrade) / 2
                 : 0m;
             var positionSize = RiskSizing.Compute(PlaceholderAccountBalance, requestedRiskPercent, effectiveGrade,
-                tradePlan.Entry.PreferredEntry, tradePlan.Stop.Price, isFx: instrument.Source is DataSource.TwelveData or DataSource.Yahoo);
+                tradePlan.Entry.PreferredEntry, tradePlan.Stop.Price, isFx: instrument.Source is DataSource.TwelveData or DataSource.Yahoo or DataSource.GateCfd);
 
             var scoreResult = new ConfluenceScoreResult(primary.Score, primary.Grade, primary.ConfluenceFamilies);
             var lifecycleState = SignalLifecycle.InitialState(primary.Score);

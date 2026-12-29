@@ -21,7 +21,7 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
     // VTB-local data source marker - deliberately NOT the shared Models.DataSource enum (that
     // one drives the real orchestrator's routing); VTB's data fetch is entirely its own code
     // path and has no reason to share a type with it.
-    private enum VtbDataSource { Coinbase, TwelveData, Yahoo }
+    private enum VtbDataSource { Coinbase, TwelveData, Yahoo, GateCfd }
 
     private record MarketConfig(string Symbol, VtbDataSource Source, string FeedSymbol, int ChannelN, decimal RewardToRisk, decimal MarketRiskMultiplier = 1.0m);
 
@@ -30,12 +30,14 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
         new("BTC/USDT", VtbDataSource.Coinbase, "BTC-USD", 20, 2.0m),
         new("ETH/USDT", VtbDataSource.Coinbase, "ETH-USD", 55, 2.0m),
         new("XAU/USD", VtbDataSource.TwelveData, "XAU/USD", 55, 1.5m),
-        // WTI: no real edge found on 2023-26 data per the dev brief (+0.13R, not
-        // distinguishable from zero) - sized at 0.25x per the brief's own recommendation
-        // rather than excluded outright, same spirit as shorts being sized down rather
-        // than dropped. Yahoo Finance (CL=F) rather than Dukascopy: plain HTTP+JSON, no
-        // Node/subprocess dependency - matches how the gold fetch below already works.
         new("WTI/USD", VtbDataSource.Yahoo, "CL=F", 55, 1.5m, MarketRiskMultiplier: 0.25m),
+    };
+
+    private static readonly MarketConfig[] GateMarkets =
+    {
+        new("WTI/USD", VtbDataSource.GateCfd, "XTIUSD", 55, 1.5m, MarketRiskMultiplier: 0.25m),
+        new("BRENT/USD", VtbDataSource.GateCfd, "XBRUSD", 55, 1.5m),
+        new("XAG/USD", VtbDataSource.GateCfd, "XAGUSD", 55, 1.5m),
     };
 
     public const decimal DefaultEquity = 10_000m;
@@ -55,6 +57,7 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
     private readonly object _lock = new();
     private readonly SemaphoreSlim _processGate = new(1, 1);
     private DateTime UtcNow => clock?.Invoke() ?? DateTime.UtcNow;
+    private bool GateLedgerEnabled => config.GetValue<bool>("GateCfd:VtbLedgerEnabled");
     private TelegramDeliveryOutbox? _delivery;
     private TelegramDeliveryOutbox Delivery => _delivery ??= new TelegramDeliveryOutbox(
         httpClients, _vtbTelegramConfig, env, logger, stateFileName: "vtb-telegram-delivery.json",
@@ -82,13 +85,13 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
         }
     }
 
-    private bool IsFreshEntry(DateTime confirmed, string? exitMode = null) =>
-        UtcNow >= confirmed && UtcNow - confirmed <= TimeSpan.FromMinutes(exitMode == SpxTrendRules.ExitMode ? 45 : 15);
+    private bool IsFreshEntry(DateTime confirmed, string? exitMode = null, bool gate = false) =>
+        UtcNow >= confirmed && UtcNow - confirmed <= TimeSpan.FromMinutes(gate || exitMode == SpxTrendRules.ExitMode ? 45 : 15);
 
     // The saved ledger, not a reconstruction using revised history, owns position occupancy.
     // Compare actual confirmation times: EntryTimeUtc is the signal candle's open label.
-    private bool OverlapsSavedPosition(string symbol, DateTime confirmed, string? exceptId = null) =>
-        _entries.Any(e => e.Symbol == symbol && e.Id != exceptId && e.Status != "Cancelled" &&
+    private bool OverlapsSavedPosition(string symbol, DateTime confirmed, string? exceptId = null, bool gate = false) =>
+        _entries.Any(e => e.Symbol == symbol && IsGateTest(e) == gate && e.Id != exceptId && e.Status != "Cancelled" &&
             (e.Status == "Open" ||
                 ((e.ConfirmedAtUtc ?? e.EntryTimeUtc.AddDays(1)) <= confirmed &&
                  (e.ExitTimeUtc is null || e.ExitTimeUtc > confirmed))));
@@ -114,11 +117,17 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
     public IReadOnlyList<MarketFeedStatus> GetMarketFeeds() { lock (_lock) return _marketFeeds.Values.ToList(); }
     private bool UsesBridge(string symbol) => !string.IsNullOrWhiteSpace(config["MarketData:SnapshotPath"])
         && symbol is "WTI/USD" or SpxTrendRules.Symbol;
-    private void FeedState(string symbol, string state, IReadOnlyList<NormalizedCandle>? daily = null)
+    private static bool IsGateTest(VtbLogEntry entry) => entry.PriceSource == GateCfdMarketDataProvider.ProviderName;
+
+    private void FeedState(MarketConfig market, string state, IReadOnlyList<NormalizedCandle>? daily = null)
     {
-        lock (_lock) _marketFeeds[symbol] = new(symbol, state,
-            UsesBridge(symbol) ? symbol == "WTI/USD" ? "Exness USOILm · UTC daily" : "SPX cash index · via AWS" : "Direct provider",
-            UtcNow, daily?.LastOrDefault()?.CloseTimeUtc, daily?.Count(c => c.IsComplete && c.CloseTimeUtc <= UtcNow) ?? 0);
+        var source = market.Source == VtbDataSource.GateCfd ? GateCfdMarketDataProvider.ProviderName
+            : !UsesBridge(market.Symbol) ? "Direct provider"
+            : market.Symbol == "WTI/USD" ? "Exness USOILm · UTC daily" : "SPX cash index · via AWS";
+        var now = UtcNow;
+        var completed = daily?.Where(c => c.IsComplete && c.CloseTimeUtc <= now).ToList();
+        lock (_lock) _marketFeeds[market.Symbol] = new(market.Symbol, state, source,
+            now, completed?.LastOrDefault()?.CloseTimeUtc, completed?.Count ?? 0);
     }
 
     public IReadOnlyList<VtbLogEntry> GetAll() { lock (_lock) return _entries.Where(e => !e.HiddenFromLedger).ToList(); }
@@ -130,18 +139,19 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
         {
             if (!MarketHours.NewEntriesAllowed(UtcNow))
                 logger.LogInformation("VTB Sunday pause (Lagos): tracking existing positions and outcomes");
-            foreach (var market in Markets)
+            foreach (var market in GateLedgerEnabled ? Markets.Concat(GateMarkets) : Markets)
             {
+                var gate = market.Source == VtbDataSource.GateCfd;
                 try
                 {
                     var daily = await GetDailyHistoryAsync(market);
-                    FeedState(market.Symbol, "Receiving data", daily);
+                    FeedState(market, "Receiving data", daily);
                     var now = UtcNow;
                     SettleOpenPositions(market, daily, now);
                     var complete = daily.Where(c => c.IsComplete && c.CloseTimeUtc <= now).ToList();
                     if (complete.Count < 220) continue;
                     HashSet<DateTime> cancelled;
-                    lock (_lock) cancelled = _entries.Where(e => e.Symbol == market.Symbol && e.Status == "Cancelled")
+                    lock (_lock) cancelled = _entries.Where(e => e.Symbol == market.Symbol && IsGateTest(e) == gate && e.Status == "Cancelled")
                         .Select(e => e.EntryTimeUtc).ToHashSet();
                     // Production admits only a freshly confirmed latest candle. Historical
                     // replay remains a backtest tool and must never backfill live entries.
@@ -150,20 +160,22 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
                     var side = VtbRules.SignalAt(ind);
                     var risk = ind.Atr14 * VtbRules.StopAtrMultiple;
                     VtbPosition? open = side is null || risk <= 0 || cancelled.Contains(last.OpenTimeUtc)
-                        || !IsFreshEntry(last.CloseTimeUtc) ? null :
+                        || !IsFreshEntry(last.CloseTimeUtc, gate: gate) ? null :
                         new(side.Value, last.OpenTimeUtc, last.Close, risk,
                             last.Close + (side == VtbSide.Long ? -risk : risk),
                             last.Close + (side == VtbSide.Long ? risk : -risk) * market.RewardToRisk);
-                    ReconcileOpen(market, open, UsesBridge(market.Symbol) ? daily[0].Provider : null, last.CloseTimeUtc);
+                    ReconcileOpen(market, open, gate ? GateCfdMarketDataProvider.ProviderName :
+                        UsesBridge(market.Symbol) ? daily[0].Provider : null, last.CloseTimeUtc);
                     SettleOpenPositions(market, daily, now);
                 }
                 catch (Exception ex)
                 {
-                    FeedState(market.Symbol, "Feed unavailable · new entries blocked");
+                    FeedState(market, "Feed unavailable · new entries blocked");
                     logger.LogWarning(ex, "VTB: could not process {Symbol}", market.Symbol);
                 }
             }
-            await ProcessSpxAsync();
+            await ProcessSpxAsync(gate: false);
+            if (GateLedgerEnabled) await ProcessSpxAsync(gate: true);
             await SendPendingAlertsAsync();
             await Delivery.FlushAsync();
         }
@@ -179,17 +191,22 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
             {
                 var e = _entries[idx];
                 if (e.Symbol != market.Symbol || e.Status != "Open") continue;
-                if (market.Symbol == "WTI/USD" && UsesBridge(market.Symbol) && e.PriceSource != "Exness")
+                var gate = IsGateTest(e);
+                if (gate != (market.Source == VtbDataSource.GateCfd)) continue;
+                if (!gate && market.Symbol == "WTI/USD" && UsesBridge(market.Symbol) && e.PriceSource != "Exness")
                     continue; // Never settle legacy futures-reference levels against a CFD feed.
                 var position = new VtbPosition(Enum.Parse<VtbSide>(e.Side), e.EntryTimeUtc, e.EntryRef, e.Risk, e.Stop, e.Target);
                 var trade = VtbRules.Settle(position, daily, now);
                 if (trade is null) continue;
                 var moneyR = trade.R * e.RiskMultiplier;
                 _entries[idx] = e with { Status = "Closed", ExitTimeUtc = trade.ExitTimeUtc, Exit = trade.Exit,
-                    ExitReason = trade.Reason.ToString(), R = moneyR, OpenAlertPending = false, OutcomeAlertPending = true };
-                _risk.CumulativeR += moneyR;
-                if (_risk.CumulativeR > _risk.PeakEquityR) _risk.PeakEquityR = _risk.CumulativeR;
-                if (_risk.PeakEquityR - _risk.CumulativeR < DrawdownGuardR) _risk.DrawdownGuardTripped = false;
+                    ExitReason = trade.Reason.ToString(), R = moneyR, OpenAlertPending = false, OutcomeAlertPending = !gate };
+                if (!gate)
+                {
+                    _risk.CumulativeR += moneyR;
+                    if (_risk.CumulativeR > _risk.PeakEquityR) _risk.PeakEquityR = _risk.CumulativeR;
+                    if (_risk.PeakEquityR - _risk.CumulativeR < DrawdownGuardR) _risk.DrawdownGuardTripped = false;
+                }
                 Persist();
                 Delivery.CancelPending(e.Id + ":open");
             }
@@ -199,37 +216,41 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
     private void ReconcileOpen(MarketConfig market, VtbPosition? open, string? priceSource = null, DateTime? confirmedAtUtc = null)
     {
         if (open is null || !MarketHours.NewEntriesAllowed(market.Symbol, UtcNow)) return;
+        var gate = market.Source == VtbDataSource.GateCfd;
         bool alreadyLogged;
         var confirmed = confirmedAtUtc ?? open.EntryTimeUtc.AddDays(1);
-        if (!IsFreshEntry(confirmed)) return;
+        if (!IsFreshEntry(confirmed, gate: gate)) return;
         lock (_lock)
         {
-            alreadyLogged = _entries.Any(e => e.Symbol == market.Symbol && e.EntryTimeUtc == open.EntryTimeUtc);
+            alreadyLogged = _entries.Any(e => e.Symbol == market.Symbol && IsGateTest(e) == gate && e.EntryTimeUtc == open.EntryTimeUtc);
             if (alreadyLogged) return;
             // Only a fresh, fully qualified opposite signal can replace a position.
             // Same-direction signals remain blocked and past occupancy is never backfilled.
-            foreach (var old in _entries.Where(e => e.Symbol == market.Symbol && e.Status == "Open"
+            foreach (var old in _entries.Where(e => e.Symbol == market.Symbol && IsGateTest(e) == gate && e.Status == "Open"
                 && e.Side != open.Side.ToString()).ToList())
             {
                 if (old.PriceSource != priceSource || (old.ConfirmedAtUtc ?? old.EntryTimeUtc.AddDays(1)) >= confirmed) return;
                 var realized = (old.Side == "Long" ? 1m : -1m) * (open.EntryRef - old.EntryRef) / old.Risk * old.RiskMultiplier;
                 var index = _entries.FindIndex(e => e.Id == old.Id);
                 _entries[index] = old with { Status = "Closed", ExitTimeUtc = confirmed, Exit = open.EntryRef,
-                    ExitReason = "Reversal", R = realized, OpenAlertPending = false, OutcomeAlertPending = true };
-                _risk.CumulativeR += realized;
-                _risk.PeakEquityR = Math.Max(_risk.PeakEquityR, _risk.CumulativeR);
+                    ExitReason = "Reversal", R = realized, OpenAlertPending = false, OutcomeAlertPending = !gate };
+                if (!gate)
+                {
+                    _risk.CumulativeR += realized;
+                    _risk.PeakEquityR = Math.Max(_risk.PeakEquityR, _risk.CumulativeR);
+                }
                 Persist();
                 Delivery.CancelPending(old.Id + ":open");
             }
-            alreadyLogged = OverlapsSavedPosition(market.Symbol, confirmed);
+            alreadyLogged = OverlapsSavedPosition(market.Symbol, confirmed, gate: gate);
         }
         if (alreadyLogged) return;
 
         VtbLogEntry opened;
         lock (_lock)
         {
-            if (_risk.DrawdownGuardTripped) return;
-            if (_risk.PeakEquityR - _risk.CumulativeR >= DrawdownGuardR)
+            if (!gate && _risk.DrawdownGuardTripped) return;
+            if (!gate && _risk.PeakEquityR - _risk.CumulativeR >= DrawdownGuardR)
             {
                 _risk.DrawdownGuardTripped = true;
                 Persist();
@@ -255,7 +276,7 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
 
             opened = new VtbLogEntry(Guid.NewGuid().ToString("N"), market.Symbol, open.Side.ToString(), open.EntryTimeUtc,
                 open.EntryRef, open.Stop, open.Target, open.Risk, "Open", null, null, null, null, riskMultiplier,
-                OpenAlertPending: true, ConfirmedAtUtc: confirmed, PriceSource: priceSource);
+                OpenAlertPending: !gate, ConfirmedAtUtc: confirmed, PriceSource: priceSource);
             _entries.Add(opened);
             Persist();
         }
@@ -267,13 +288,14 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
         DiskCache.Save(_riskStatePath, _risk);
     }
 
-    private async Task ProcessSpxAsync()
+    private async Task ProcessSpxAsync(bool gate)
     {
+        var market = gate ? new MarketConfig(SpxTrendRules.Symbol, VtbDataSource.GateCfd, "US500", 55, 0m)
+            : new MarketConfig(SpxTrendRules.Symbol, VtbDataSource.Yahoo, "^GSPC", 55, 0m);
         try
         {
-            var market = new MarketConfig(SpxTrendRules.Symbol, VtbDataSource.Yahoo, "^GSPC", 55, 0m);
             var daily = await GetDailyHistoryAsync(market);
-            FeedState(market.Symbol, "Receiving data", daily);
+            FeedState(market, "Receiving data", daily);
             var now = UtcNow;
             lock (_lock)
             {
@@ -281,13 +303,17 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
                 {
                     var e = _entries[i];
                     if (e.Symbol != SpxTrendRules.Symbol || e.Status != "Open") continue;
+                    if (IsGateTest(e) != gate) continue;
                     var trade = SpxTrendRules.Settle(new(VtbSide.Long, e.EntryTimeUtc, e.EntryRef, e.Risk, e.Stop, 0m), daily, now);
                     if (trade is null) continue;
                     var moneyR = trade.R * e.RiskMultiplier;
                     _entries[i] = e with { Status = "Closed", ExitTimeUtc = trade.ExitTimeUtc, Exit = trade.Exit,
-                        ExitReason = trade.Reason.ToString(), R = moneyR, OpenAlertPending = false, OutcomeAlertPending = true };
-                    _risk.CumulativeR += moneyR;
-                    _risk.PeakEquityR = Math.Max(_risk.PeakEquityR, _risk.CumulativeR);
+                        ExitReason = trade.Reason.ToString(), R = moneyR, OpenAlertPending = false, OutcomeAlertPending = !gate };
+                    if (!gate)
+                    {
+                        _risk.CumulativeR += moneyR;
+                        _risk.PeakEquityR = Math.Max(_risk.PeakEquityR, _risk.CumulativeR);
+                    }
                     Persist();
                     Delivery.CancelPending(e.Id + ":open");
                 }
@@ -295,23 +321,28 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
                 if (complete.Count < 220) return;
                 var last = complete[^1];
                 // Do not resurrect old research positions or Monday-alert Friday's setup.
-                if (!SpxTrendRules.FreshEntry(last, now)) return;
-                if (VtbRules.SignalAt(VtbRules.ComputeIndicators(complete, 55)[^1]) != VtbSide.Long) return;
-                if (_entries.Any(e => e.Symbol == market.Symbol && e.EntryTimeUtc == last.OpenTimeUtc)
-                    || OverlapsSavedPosition(market.Symbol, last.CloseTimeUtc)) return;
-                // Admission guard for this new sleeve; existing four-market behavior stays intact.
-                if (_entries.Count(e => e.Status == "Open") >= 4 || _risk.DrawdownGuardTripped
-                    || _risk.PeakEquityR - _risk.CumulativeR >= DrawdownGuardR) return;
-                var risk = VtbRules.ComputeIndicators(complete, 55)[^1].Atr14 * 1.5m;
+                if (!SpxTrendRules.FreshEntry(last, now, sessionDate: gate ? last.CloseTimeUtc.Date : null)) return;
+                var indicators = VtbRules.ComputeIndicators(complete, market.ChannelN)[^1];
+                if (VtbRules.SignalAt(indicators) != VtbSide.Long) return;
+                if (_entries.Any(e => e.Symbol == market.Symbol && IsGateTest(e) == gate && e.EntryTimeUtc == last.OpenTimeUtc)
+                    || OverlapsSavedPosition(market.Symbol, last.CloseTimeUtc, gate: gate)) return;
+                if (gate)
+                {
+                    if (_entries.Count(e => e.Status == "Open" && e.PriceSource == GateCfdMarketDataProvider.ProviderName) >= 4) return;
+                }
+                else if (_entries.Count(e => e.Status == "Open" && e.PriceSource != GateCfdMarketDataProvider.ProviderName) >= 4
+                    || _risk.DrawdownGuardTripped || _risk.PeakEquityR - _risk.CumulativeR >= DrawdownGuardR) return;
+                var risk = indicators.Atr14 * 1.5m;
                 if (risk <= 0m) return;
                 _entries.Add(new(Guid.NewGuid().ToString("N"), market.Symbol, "Long", last.OpenTimeUtc,
                     last.Close, last.Close - risk, 0m, risk, "Open", null, null, null, null, 1m,
-                    OpenAlertPending: true, ExitMode: SpxTrendRules.ExitMode, ConfirmedAtUtc: last.CloseTimeUtc));
+                    OpenAlertPending: !gate, ExitMode: SpxTrendRules.ExitMode, ConfirmedAtUtc: last.CloseTimeUtc,
+                    PriceSource: gate ? GateCfdMarketDataProvider.ProviderName : null));
                 Persist();
             }
         }
         catch (Exception ex) {
-            FeedState(SpxTrendRules.Symbol, "Feed unavailable · new entries blocked");
+            FeedState(market, "Feed unavailable · new entries blocked");
             logger.LogWarning(ex, "SPX trend: could not process daily history");
         }
     }
@@ -321,6 +352,9 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
     private async Task<IReadOnlyList<NormalizedCandle>> GetDailyHistoryAsync(MarketConfig market)
     {
         var now = UtcNow;
+        if (market.Source == VtbDataSource.GateCfd)
+            return await GateCfdMarketDataProvider.FetchAsync(httpClients.CreateClient(), market.Symbol, market.FeedSymbol,
+                Timeframe.Daily, now);
         if (UsesBridge(market.Symbol))
             return MarketHistoryBridge.Load(config["MarketData:SnapshotPath"]!, market.Symbol, Timeframe.Daily, now);
         var cacheAll = DiskCache.Load<Dictionary<string, HistoryCacheEntry>>(_historyCachePath) ?? new();
@@ -480,7 +514,7 @@ public class VtbSignalService(IHttpClientFactory httpClients, IConfiguration con
         {
             string[] replaces;
             lock (_lock) replaces = _entries.Where(old => old.Symbol == e.Symbol && old.Side != e.Side
-                && old.Status == "Closed" && old.ExitReason == "Reversal" && old.ExitTimeUtc == e.ConfirmedAtUtc)
+                && !IsGateTest(old) && old.Status == "Closed" && old.ExitReason == "Reversal" && old.ExitTimeUtc == e.ConfirmedAtUtc)
                 .Select(old => "vtb:" + old.Id).ToArray();
             if (autoTrading?.CaptureVtb(e, e.Id + ":open", replaces) == false) return false;
         }

@@ -24,6 +24,8 @@ builder.Services.AddSingleton<IMarketDataProvider>(sp => sp.GetRequiredService<B
 builder.Services.AddSingleton<IMarketDataProvider, TwelveDataMarketDataProvider>();
 builder.Services.AddSingleton<IMarketDataProvider, CoinbaseMarketDataProvider>();
 builder.Services.AddSingleton<IMarketDataProvider, YahooMarketDataProvider>();
+builder.Services.AddSingleton<GateCfdMarketDataProvider>();
+builder.Services.AddSingleton<IMarketDataProvider>(sp => sp.GetRequiredService<GateCfdMarketDataProvider>());
 builder.Services.AddSingleton<IFineCandleSource, FineCandleSource>();
 builder.Services.AddSingleton<TradeReconciler>();
 builder.Services.AddSingleton<ShadowCandidateStore>();
@@ -128,6 +130,14 @@ async Task<SetupSnapshot> BuildSnapshot(SetupDefinition def, MarketDataService m
         {
             candles = await marketData.FetchBybitCandles(def.FeedSymbol, def.BybitCategory, def.BybitInterval);
             source = "Bybit";
+        }
+        else if (def.Source == DataSource.GateCfd)
+        {
+            var provider = app.Services.GetRequiredService<GateCfdMarketDataProvider>();
+            var timeframe = TimeframeIntervals.ParseLabel(def.Timeframe)!.Value;
+            var normalized = await provider.GetCandlesAsync(def.Symbol, def.FeedSymbol, timeframe);
+            candles = normalized.Where(c => c.IsComplete).Select(c => new Candle(c.Open, c.High, c.Low, c.Close)).ToList();
+            source = provider.Name;
         }
         else
         {
@@ -247,7 +257,7 @@ app.MapGet("/api/signals/crypto", (LatestSignalsStore store, string? timeframe) 
 app.MapGet("/api/signals/fx", (LatestSignalsStore store, string? timeframe) =>
 {
     var timeframes = ResolveTimeframes(timeframe);
-    var results = SetupCatalog.Instruments.Where(i => i.Source is DataSource.TwelveData or DataSource.Yahoo)
+    var results = SetupCatalog.Instruments.Where(i => i.Source is DataSource.TwelveData or DataSource.Yahoo or DataSource.GateCfd)
         .SelectMany(instrument => timeframes.Select(tf => (instrument, tf)))
         .Select(x =>
         {
@@ -433,7 +443,7 @@ async Task RunScanOnceAsync(IServiceProvider services)
     var fxResults = new List<OrchestratorResult>();
     var freshFxResults = new List<OrchestratorResult>();
     var useBrokerOil = !string.IsNullOrWhiteSpace(services.GetRequiredService<IConfiguration>()["MarketData:SnapshotPath"]);
-    var fxInstruments = SetupCatalog.Instruments.Where(i => i.Source is DataSource.TwelveData or DataSource.Yahoo).ToList();
+    var fxInstruments = SetupCatalog.Instruments.Where(i => i.Source is DataSource.TwelveData or DataSource.Yahoo or DataSource.GateCfd).ToList();
     foreach (var tf in TimeframeIntervals.All)
     {
         var label = TimeframeIntervals.Label(tf);

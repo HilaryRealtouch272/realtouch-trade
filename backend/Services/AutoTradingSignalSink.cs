@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using RealtouchSmartTrade.Api.Models;
+using RealtouchSmartTrade.Api.Providers;
 using RealtouchSmartTrade.Api.Strategy;
 
 namespace RealtouchSmartTrade.Api.Services;
@@ -26,7 +27,8 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     public bool CaptureMain(SignalResult signal, DateTime now, string? notificationId = null)
     {
         if (!signal.Triggered || signal.Grade is not ("A+" or "A" or "B")) return false;
-        if (MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.AnalysisTimeframe, signal.SetupModel.ToString())) return true;
+        if (MarketHours.MainLedgerOnly(signal.Symbol) ||
+            MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.AnalysisTimeframe, signal.SetupModel.ToString())) return true;
         var duration = TimeframeConfig.Duration(TimeframeIntervals.ParseLabel(signal.AnalysisTimeframe) ?? Timeframe.H1);
         return Write(new("main:" + (notificationId ?? SignalIdentity.For(signal)), "main", signal.Symbol, signal.Direction.ToString(),
             signal.DetectedAtUtc, signal.DetectedAtUtc.AddMinutes(5), now + duration * 30,
@@ -39,7 +41,8 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     public bool CaptureVtb(VtbSignalService.VtbLogEntry entry, string? notificationId = null, string[]? replaces = null)
     {
         // SPX has no fixed target/expiry. The current broker worker cannot manage it.
-        if (entry.Symbol == SpxTrendRules.Symbol || entry.ExitMode == SpxTrendRules.ExitMode) return true;
+        if (entry.Symbol == SpxTrendRules.Symbol || entry.ExitMode == SpxTrendRules.ExitMode ||
+            entry.PriceSource == GateCfdMarketDataProvider.ProviderName) return true;
         // Daily EntryTimeUtc labels the bar OPEN; confirmation is its close.
         var confirmed = entry.ConfirmedAtUtc ?? entry.EntryTimeUtc.AddDays(1);
         return Write(new("vtb:" + entry.Id, "vtb", entry.Symbol, entry.Side, confirmed,
@@ -98,6 +101,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     TelegramDeliveryReceipt? receipt;
                     if (s.Flow == "main")
                     {
+                        if (MarketHours.MainLedgerOnly(s.Symbol)) continue;
                         stillOpen = mainEntries.Any(e => e.Status == "Open" && e.BrokerClosedAtUtc is null && e.EntryNotificationId == s.NotificationId &&
                             !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel) &&
                             e.Symbol == s.Symbol && e.Entry == s.Entry && e.Stop == s.Stop &&
@@ -106,7 +110,8 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     }
                     else
                     {
-                        stillOpen = vtbEntries.Any(e => "vtb:" + e.Id == s.Id && e.Status == "Open");
+                        stillOpen = vtbEntries.Any(e => "vtb:" + e.Id == s.Id && e.Status == "Open" &&
+                            e.PriceSource != GateCfdMarketDataProvider.ProviderName);
                         receipt = vtbReceipt(s.NotificationId);
                     }
                     if (!stillOpen || receipt is not { Status: "Delivered", DeliveredAtUtc: not null }) continue;
@@ -146,6 +151,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     {
         // The ledger is the scanner's entry confirmation. Gate does not depend on Telegram delivery.
         var main = mainEntries.Where(e => e.Status == "Open" && e.BrokerClosedAtUtc is null
+            && e.DataProvider != GateCfdMarketDataProvider.ProviderName
             && !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel)
             && e.QualifiedAtUtc <= now && e.QualifiedAtUtc.AddMinutes(5) > now
             && e.TrackingExpiryUtc > now && MarketHours.NewEntriesAllowed(e.Symbol, now))
@@ -153,6 +159,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                 e.QualifiedAtUtc.AddMinutes(5), e.TrackingExpiryUtc, e.Entry, e.Entry, e.Entry, e.Stop,
                 [e.Tp1, e.Tp2, e.Tp3], 1m));
         var vtb = vtbEntries.Where(e => e.Status == "Open" && e.ExitMode != SpxTrendRules.ExitMode
+            && e.PriceSource != GateCfdMarketDataProvider.ProviderName
             && !e.HiddenFromLedger && e.Target > 0 && MarketHours.NewEntriesAllowed(e.Symbol, now))
             .Select(e =>
             {

@@ -28,15 +28,10 @@ const instruments = [
   { baseId: "gbpusd", symbol: "GBP/USD", name: "British Pound / US Dollar", group: "FX", icon: "£", decimals: 4, tv: "OANDA:GBPUSD" },
   { baseId: "gbpjpy", symbol: "GBP/JPY", name: "British Pound / Yen", group: "FX", icon: "¥", decimals: 2, tv: "OANDA:GBPJPY" },
   { baseId: "gold", symbol: "XAU/USD", name: "Gold Spot", group: "Metals", icon: "Au", decimals: 1, tv: "OANDA:XAUUSD" },
-  // Confirmed unavailable on the free Twelve Data plan/symbol set (see
-  // backend/Services/MarketDataService.cs and DATA_SOURCES.md), and no
-  // alternative free source is wired up yet - shown as a "Coming soon"
-  // placeholder rather than hidden, instead of being silently dropped.
-  { baseId: "silver", symbol: "XAG/USD", name: "Silver Spot", group: "Metals", icon: "Ag", decimals: 2, tv: "OANDA:XAGUSD", comingSoon: true },
-  // WTI is live - Yahoo Finance now feeds it (Twelve Data's free plan never carried crude oil;
-  // see backend/Providers/YahooMarketDataProvider.cs). Only XAG/BRENT remain coming-soon placeholders.
-  { baseId: "wti", symbol: "WTI/USD", name: "Crude Oil WTI Spot", group: "Energy", icon: "WTI", decimals: 2, tv: "TVC:USOIL" },
-  { baseId: "brent", symbol: "BRENT/USD", name: "Brent Crude Spot", group: "Energy", icon: "BR", decimals: 2, tv: "TVC:UKOIL", comingSoon: true },
+  { baseId: "silver", symbol: "XAG/USD", name: "Silver CFD", group: "Metals", icon: "Ag", decimals: 3, tv: "OANDA:XAGUSD" },
+  { baseId: "wti", symbol: "WTI/USD", name: "WTI Crude CFD", group: "Energy", icon: "WTI", decimals: 2, tv: "TVC:USOIL" },
+  { baseId: "brent", symbol: "BRENT/USD", name: "Brent Crude CFD", group: "Energy", icon: "BR", decimals: 2, tv: "TVC:UKOIL" },
+  { baseId: "spx", symbol: "SPX/USD", name: "S&P 500 CFD", group: "Indices", icon: "SPX", decimals: 2, tv: "SP:SPX" },
 ];
 
 // Must match backend/Models/SetupDefinition.cs's TimeframeSuffix mapping exactly.
@@ -83,7 +78,8 @@ const groupMeta = {
   "Crypto Futures": { color: "#c78cff" },
   FX: { color: "#58d8ce" },
   Metals: { color: "#efb95d" },
-  Energy: { color: "#ff8d6b" }
+  Energy: { color: "#ff8d6b" },
+  Indices: { color: "#79aaff" }
 };
 
 // Watchlist/comparison are meaningful user choices, not disposable UI state -
@@ -339,12 +335,13 @@ function applySignalResult(result) {
   const setup = setups.find(s => s.symbol === result.instrumentSymbol && s.timeframe === result.timeframe);
   if (!setup) return;
 
+  if (result.lastClosedCandleUtc) setup.lastClosedCandleUtc = result.lastClosedCandleUtc;
   if (result.success && result.signal) {
     const signal = result.signal;
     setup.hydrated = true;
     setup.stale = false;
     setup.live = true;
-    setup.liveSource = signal.dataProvider;
+    setup.liveSource = result.candleProvider || signal.dataProvider;
     setup.liveError = null;
     setup.direction = signal.direction;
     setup.condition = formatEnumName(signal.condition);
@@ -372,14 +369,15 @@ function applySignalResult(result) {
     // Set only when tradable through the 76+ score floor rather than the
     // model's own gates and threshold - says what was unconfirmed.
     setup.scoreFloorNote = signal.scoreFloorNote || null;
-  } else if (setup.hydrated && !isGenuineNoSetupReason(result.reason)) {
+  } else if (result.livePrice == null && !isGenuineNoSetupReason(result.reason)) {
     // A real fetch/compute failure (bad data, an exception) on a setup that
     // previously had a genuine result - keep the last-known values rather
     // than wiping them to zero, but say plainly that this scan didn't
     // actually refresh them.
     setup.liveError = result.reason || "Scan failed";
-    setup.stale = true;
+    setup.stale = setup.hydrated;
     setup.live = false;
+    return;
   } else {
     // The engine DID run this scan against good data and honestly found
     // nothing worth trading - that's a fresh, live result in its own right
@@ -389,8 +387,9 @@ function applySignalResult(result) {
     setup.hydrated = true;
     setup.stale = false;
     setup.live = true;
-    setup.liveSource = null;
+    setup.liveSource = result.candleProvider || null;
     setup.liveError = null;
+    setup.price = Number(result.livePrice) || 0;
     setup.condition = "No qualifying setup";
     setup.conditionFamily = "Neutral";
     setup.modelScores = normalizeModelScores(result.allEvaluations);
@@ -446,7 +445,7 @@ const SETUP_CACHE_KEY = "rst_setup_cache";
 const CACHED_FIELDS = [
   "hydrated", "live", "liveSource", "liveError", "direction", "condition", "conditionFamily",
   "grade", "score", "scoreThreshold", "modelScores", "scoreFloorNote", "rr", "price", "entry", "stop", "tp1", "target", "tp3",
-  "confluences", "reasoning", "levels", "newsState", "economicCalendarState", "cachedAtMs"
+  "confluences", "reasoning", "levels", "newsState", "economicCalendarState", "cachedAtMs", "lastClosedCandleUtc"
 ];
 
 function persistSetupCache() {
@@ -693,7 +692,7 @@ async function renderVtbLedger() {
       const feeds = await response.json();
       feedStatus.textContent = feeds.map(f => {
         const stale = Date.now() - new Date(f.checkedAtUtc).getTime() > 30 * 60 * 1000;
-        return `${f.symbol}: ${stale ? "Status stale" : f.state} · ${f.source}${f.completeBars ? ` · ${f.completeBars} closed daily bars` : ""}`;
+        return `${f.symbol}: ${stale ? "Status stale" : f.state} · ${f.source}${f.lastBarUtc ? ` · Last daily close ${formatInUserTimezone(f.lastBarUtc)}` : ""}`;
       }).join(" | ") || "No market feed report available";
     } catch { feedStatus.textContent = "Market feed status unavailable—do not assume prices are current."; }
   }
@@ -705,7 +704,7 @@ async function renderVtbLedger() {
   }
   body.innerHTML = [...vtbEntries].reverse().map(e => `
     <tr>
-      <td>${e.symbol}</td>
+      <td>${e.symbol}${e.priceSource === "Gate CFD" ? ' <small>· Gate test</small>' : ""}</td>
       <td><span class="direction ${e.side.toLowerCase()}">${e.side.toUpperCase()}</span></td>
       <td>${formatPrice(e.entryRef, 5)}</td>
       <td>${formatPrice(e.stop, 5)}</td>
@@ -1557,6 +1556,7 @@ function sourceLabel(s) {
   if (s.stale) return `${s.group} · LAST KNOWN (${timeAgo(s.cachedAtMs)})`;
   if (s.live) return s.liveSource ? `${s.group} · LIVE (${s.liveSource})` : `${s.group} · LIVE (scanned)`;
   if (s.hydrated && s.liveError) return `${s.group} · FAILED: ${s.liveError}`;
+  if (s.liveError && !/waiting|not yet scanned|first scan/i.test(s.liveError)) return `${s.group} · Feed unavailable`;
   return `${s.group} · Awaiting live data`;
 }
 
@@ -1791,7 +1791,7 @@ function renderInspection() {
     </header>
     <div class="inspection-body">
       <section>
-        <div class="section-heading"><h3>Live price structure</h3><span class="chart-source-note">TradingView · venue delays may apply · ${setup.timeframe}</span></div>
+        <div class="section-heading"><h3>Live price structure</h3><span class="chart-source-note">TradingView · ${setup.timeframe}${setup.liveSource && setup.lastClosedCandleUtc ? ` · ${escapeSignalText(setup.liveSource)} scan candle closed ${escapeSignalText(formatInUserTimezone(setup.lastClosedCandleUtc))}` : ""}</span></div>
         <div class="chart-wrap" id="chartWrap">
           <div class="live-chart" id="liveChart"><div class="chart-loading">Loading ${setup.symbol} live chart…</div></div>
           <button class="overlay-toggle" id="overlayToggle" type="button">RST ANALYSIS OVERLAY: ${state.overlayVisible ? "ON" : "OFF"}</button>

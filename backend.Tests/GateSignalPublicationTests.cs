@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
+using RealtouchSmartTrade.Api.Providers;
 using RealtouchSmartTrade.Api.Services;
 using Xunit;
 
@@ -30,7 +31,11 @@ public class GateSignalPublicationTests
                 "LiquiditySweepReversal", "A", 87, 1.5m, 1.6m, 1.4m, 1.3m, 1.2m,
                 2m, now, now.AddHours(1), "Open", null, null, null, null);
             var file = Path.Combine(root.FullName, "feed.json");
-            Assert.True(sink.Publish([cake], [], _ => null, _ => null, file, now));
+            var mainTest = cake with { Id = "silver-test", Symbol = "XAG/USD", DataProvider = GateCfdMarketDataProvider.ProviderName };
+            var vtbTest = new VtbSignalService.VtbLogEntry("brent-test", "BRENT/USD", "Long", now.AddDays(-1),
+                90m, 89m, 92m, 1m, "Open", null, null, null, null, 1m, ConfirmedAtUtc: now,
+                PriceSource: GateCfdMarketDataProvider.ProviderName);
+            Assert.True(sink.Publish([cake, mainTest], [vtbTest], _ => null, _ => null, file, now));
             using var envelope = JsonDocument.Parse(File.ReadAllText(file));
             using var decoded = JsonDocument.Parse(Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));
             var payload = decoded.RootElement;

@@ -1,6 +1,6 @@
 namespace RealtouchSmartTrade.Api.Models;
 
-public enum DataSource { Bybit, TwelveData, Coinbase, Yahoo }
+public enum DataSource { Bybit, TwelveData, Coinbase, Yahoo, GateCfd }
 
 // One tradeable instrument, independent of timeframe. SetupCatalog expands
 // each of these across all five required timeframes (Weekly/Daily/4H/1H/15m)
@@ -62,15 +62,10 @@ public static class SetupCatalog
         new InstrumentDefinition("gbpusd", "GBP/USD", "British Pound / US Dollar", "FX", "£", 4, DataSource.TwelveData, "GBP/USD", "", new[] { "GBP", "USD" }),
         new InstrumentDefinition("gbpjpy", "GBP/JPY", "British Pound / Yen", "FX", "¥", 2, DataSource.TwelveData, "GBP/JPY", "", new[] { "GBP", "JPY" }),
         new InstrumentDefinition("gold", "XAU/USD", "Gold Spot", "Metals", "Au", 1, DataSource.TwelveData, "XAU/USD", "", new[] { "USD" }),
-        // Commented out: confirmed unavailable on the free Twelve Data plan/symbol
-        // set (see MarketDataService.KnownUnavailableSymbols and DATA_SOURCES.md).
-        // Re-enable once upgraded, or once a correct Brent symbol is confirmed.
-        // new InstrumentDefinition("silver", "XAG/USD", "Silver Spot", "Metals", "Ag", 2, DataSource.TwelveData, "XAG/USD", "", new[] { "USD" }),
-        // new InstrumentDefinition("brent", "BRENT/USD", "Brent Crude Spot", "Energy", "BR", 2, DataSource.TwelveData, "BRENT/USD", "", new[] { "USD" }),
-        // WTI: Twelve Data's free plan doesn't carry it (Grow/Venture plan required,
-        // confirmed via a real error response - see MarketDataService.KnownUnavailableSymbols),
-        // so this runs on Yahoo Finance's free, keyless chart API instead (ticker "CL=F").
-        new InstrumentDefinition("wti", "WTI/USD", "Crude Oil WTI Spot", "Energy", "WTI", 2, DataSource.Yahoo, "CL=F", "", new[] { "USD" }),
+        new InstrumentDefinition("silver", "XAG/USD", "Silver CFD", "Metals", "Ag", 3, DataSource.GateCfd, "XAGUSD", "", new[] { "USD" }),
+        new InstrumentDefinition("brent", "BRENT/USD", "Brent Crude CFD", "Energy", "BR", 2, DataSource.GateCfd, "XBRUSD", "", new[] { "USD" }),
+        new InstrumentDefinition("wti", "WTI/USD", "WTI Crude CFD", "Energy", "WTI", 2, DataSource.GateCfd, "XTIUSD", "", new[] { "USD" }),
+        new InstrumentDefinition("spx", "SPX/USD", "S&P 500 CFD", "Indices", "SPX", 2, DataSource.GateCfd, "US500", "", new[] { "USD" }),
     };
 
     private static string TimeframeSuffix(Timeframe tf) => tf switch

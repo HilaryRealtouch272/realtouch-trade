@@ -96,7 +96,8 @@ public record QualificationLogEntry(
     string? EntryNotificationId = null,
     bool EntryAlertDelivered = false,
     DateTime? EntryAlertValidUntilUtc = null,
-    DateTime? BrokerClosedAtUtc = null
+    DateTime? BrokerClosedAtUtc = null,
+    string? DataProvider = null
 );
 
 // A permanent ledger of every real qualification (grade B or better) the
@@ -179,7 +180,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             var symbol = keyParts[0];
             if (MarketHours.GoldSetupLedgerOnly(symbol, keyParts[1],
                 pending.Value.SetupModel ?? nameof(SetupModelType.BreakoutAndRetest))) return false;
-            return MarketHours.NewEntriesAllowed(symbol, now);
+            return !MarketHours.MainLedgerOnly(symbol) && MarketHours.NewEntriesAllowed(symbol, now);
         }
     }
 
@@ -367,7 +368,8 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             News: signal.NewsEvidence,
             SourceSetupId: SignalIdentity.For(signal),
             EntryTimeframe: signal.EntryTimeframe,
-            ConfirmationCandleUtc: signal.ConfirmationCandleUtc);
+            ConfirmationCandleUtc: signal.ConfirmationCandleUtc,
+            DataProvider: signal.DataProvider);
 
         return entry;
     }
@@ -594,6 +596,13 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
     public string? GetSourceSetupIdForNotification(string notificationId)
     {
         lock (_lock) return _entries.FirstOrDefault(e => e.EntryNotificationId == notificationId)?.SourceSetupId;
+    }
+
+    public bool HasTrackedPositionOnAnotherFeed(string symbol, string provider)
+    {
+        lock (_lock)
+            return _entries.Any(e => e.Symbol == symbol && e.BrokerClosedAtUtc is null &&
+                IsOpenStatus(e.Status) && e.DataProvider != provider);
     }
 
     public string? GetOpenDirection(string symbol, string timeframe)

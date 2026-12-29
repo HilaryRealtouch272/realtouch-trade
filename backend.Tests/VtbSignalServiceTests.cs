@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -29,6 +30,7 @@ public class VtbSignalServiceTests : IDisposable
         public List<string> TelegramMessages { get; } = new();
         public bool TelegramAccepted { get; set; } = true;
         public List<NormalizedCandle> SpxCandles { get; set; } = new();
+        public List<NormalizedCandle> GateCandles { get; set; } = new();
         public int MarketRequests { get; private set; }
         public HttpClient CreateClient(string name) => new(this, false);
 
@@ -51,6 +53,18 @@ public class VtbSignalServiceTests : IDisposable
                 });
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(rows)) };
             }
+            if (request.RequestUri.Host == "api.gateio.ws")
+            {
+                var rows = GateCandles.Select(c => new
+                {
+                    t = new DateTimeOffset(c.OpenTimeUtc.AddHours(-2)).ToUnixTimeSeconds(),
+                    o = c.Open.ToString(CultureInfo.InvariantCulture),
+                    h = c.High.ToString(CultureInfo.InvariantCulture),
+                    l = c.Low.ToString(CultureInfo.InvariantCulture),
+                    c = c.Close.ToString(CultureInfo.InvariantCulture)
+                });
+                return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { data = new { list = rows } })) };
+            }
             if (request.RequestUri.Host == "query1.finance.yahoo.com" && request.RequestUri.AbsoluteUri.Contains("GSPC") && SpxCandles.Count > 0)
             {
                 var body = new { chart = new { result = new[] { new {
@@ -66,12 +80,13 @@ public class VtbSignalServiceTests : IDisposable
         }
     }
 
-    private VtbSignalService Service(Http http, bool configured = true, DateTime? now = null)
+    private VtbSignalService Service(Http http, bool configured = true, DateTime? now = null, bool gateLedger = false)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Telegram:BotToken"] = configured ? "test-token" : null,
-            ["Telegram:ChatId"] = "main", ["Telegram:VtbChatId"] = "vtb"
+            ["Telegram:ChatId"] = "main", ["Telegram:VtbChatId"] = "vtb",
+            ["GateCfd:VtbLedgerEnabled"] = gateLedger.ToString()
         }).Build();
         return new VtbSignalService(http, config, new Env(_root), NullLogger<VtbSignalService>.Instance,
             () => now ?? Today.AddHours(12));
@@ -84,6 +99,28 @@ public class VtbSignalServiceTests : IDisposable
     private static List<NormalizedCandle> SpxBreakout(DateTime day) => Enumerable.Range(1, 340)
         .Select(i => Daily(day.AddDays(-i))).Where(c => c.OpenTimeUtc.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
         .Reverse().Append(Daily(day, high: 111m, close: 110m)).ToList();
+
+    [Fact]
+    public async Task GateDailyCloseQualifiesAllFourMarketsForTheTestLedgerOnly()
+    {
+        var http = new Http { GateCandles = SpxBreakout(Today) };
+        var now = Today.AddHours(22).AddMinutes(5);
+        await Service(http, now: now.AddMinutes(-6), gateLedger: true).ProcessAsync();
+        var service = Service(http, now: now, gateLedger: true);
+        Assert.Empty(service.GetAll());
+
+        await service.ProcessAsync();
+        var entries = service.GetAll();
+        Assert.Equal(new[] { "BRENT/USD", "SPX/USD", "WTI/USD", "XAG/USD" }, entries.Select(e => e.Symbol).Order());
+        Assert.All(entries, entry =>
+        {
+            Assert.Equal("Gate CFD", entry.PriceSource);
+            Assert.Equal(Today.AddHours(22), entry.ConfirmedAtUtc);
+            Assert.False(entry.OpenAlertPending);
+        });
+        Assert.Equal(SpxTrendRules.ExitMode, entries.Single(e => e.Symbol == SpxTrendRules.Symbol).ExitMode);
+        Assert.Empty(http.TelegramMessages);
+    }
 
     [Fact]
     public async Task SpxConfirmedEntryPersistsAndAlertsOnceAcrossRestart()
