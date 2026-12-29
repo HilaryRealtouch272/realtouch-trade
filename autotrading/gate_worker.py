@@ -83,6 +83,8 @@ def validate_intent(signal, now, start):
     symbol = signal["symbol"]
     if flow not in ("main", "vtb") or symbol not in MARKETS:
         raise GateError("Unsupported flow or market")
+    if symbol in ("BRENT/USD", "XAG/USD", "WTI/USD", "SPX/USD", "CAKE/USDT"):
+        raise GateError("Market is excluded from Gate live execution")
     lagos_day = (now + timedelta(hours=1)).weekday()
     fx_closed = now.weekday() == 5 or (now.weekday() == 4 and now.hour >= 22) or (
         now.weekday() == 6 and now.hour < 22)
@@ -94,6 +96,16 @@ def validate_intent(signal, now, start):
     deadline = timestamp(signal["entryDeadlineUtc"])
     if not start <= confirmed <= now < deadline < timestamp(signal["closeByUtc"]):
         raise GateError("Signal is outside the entry window")
+    notification = signal.get("notificationId")
+    delivered = signal.get("telegramDeliveredAtUtc")
+    if not isinstance(notification, str) or not notification.strip() or not isinstance(delivered, str):
+        raise GateError("Gate entry requires confirmed Telegram delivery")
+    try:
+        delivery_time = timestamp(delivered)
+    except (ValueError, FeedError) as exc:
+        raise GateError("Gate entry has an invalid Telegram delivery time") from exc
+    if not confirmed <= delivery_time <= now:
+        raise GateError("Telegram delivery is outside the signal's entry window")
     if (deadline - confirmed).total_seconds() > (300 if flow == "main" else 900):
         raise GateError("Entry window exceeds the scanner policy")
     targets = signal["targets"]

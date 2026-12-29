@@ -128,7 +128,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                 ["signals"] = approved, ["telegramSignals"] = telegramApproved
             };
             if (config.GetValue<bool>("AutoTrading:GateEnabled"))
-                streams["gateSignals"] = GateIntents(mainEntries, vtbEntries, now);
+                streams["gateSignals"] = GateIntents(mainEntries, vtbEntries, mainReceipt, vtbReceipt, now);
             var payload = JsonSerializer.SerializeToUtf8Bytes(streams, Json);
             var signedBytes = Encoding.UTF8.GetBytes("realtouch-demo-feed-v1\n").Concat(payload).ToArray();
             var signature = Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), signedBytes)).ToLowerInvariant();
@@ -147,28 +147,40 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     }
 
     private static Intent[] GateIntents(IReadOnlyList<QualificationLogEntry> mainEntries,
-        IReadOnlyList<VtbSignalService.VtbLogEntry> vtbEntries, DateTime now)
+        IReadOnlyList<VtbSignalService.VtbLogEntry> vtbEntries,
+        Func<string?, TelegramDeliveryReceipt?> mainReceipt, Func<string?, TelegramDeliveryReceipt?> vtbReceipt,
+        DateTime now)
     {
-        // The ledger is the scanner's entry confirmation. Gate does not depend on Telegram delivery.
         var main = mainEntries.Where(e => e.Status == "Open" && e.BrokerClosedAtUtc is null
             && e.DataProvider != GateCfdMarketDataProvider.ProviderName
-            && !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel)
+            && MarketHours.NewEntryBlockReason(e.Symbol, e.Timeframe, e.Grade, now, e.SetupModel) is null
             && e.QualifiedAtUtc <= now && e.QualifiedAtUtc.AddMinutes(5) > now
-            && e.TrackingExpiryUtc > now && MarketHours.NewEntriesAllowed(e.Symbol, now))
+            && e.TrackingExpiryUtc > now)
             .Select(e => new Intent("main:" + e.Id, "main", e.Symbol, e.Direction, e.QualifiedAtUtc,
                 e.QualifiedAtUtc.AddMinutes(5), e.TrackingExpiryUtc, e.Entry, e.Entry, e.Entry, e.Stop,
-                [e.Tp1, e.Tp2, e.Tp3], 1m));
+                [e.Tp1, e.Tp2, e.Tp3], 1m, e.EntryNotificationId))
+            .Select(intent => WithGateDelivery(intent, mainReceipt, now));
         var vtb = vtbEntries.Where(e => e.Status == "Open" && e.ExitMode != SpxTrendRules.ExitMode
-            && e.PriceSource != GateCfdMarketDataProvider.ProviderName
+            && !MarketHours.MainLedgerOnly(e.Symbol) && e.PriceSource != GateCfdMarketDataProvider.ProviderName
             && !e.HiddenFromLedger && e.Target > 0 && MarketHours.NewEntriesAllowed(e.Symbol, now))
             .Select(e =>
             {
                 var confirmed = e.ConfirmedAtUtc ?? e.EntryTimeUtc.AddDays(1);
                 return new Intent("vtb:" + e.Id, "vtb", e.Symbol, e.Side, confirmed, confirmed.AddMinutes(15),
                     confirmed.AddDays(VtbRules.TimeExitDays), e.EntryRef, e.EntryRef, e.EntryRef, e.Stop,
-                    [e.Target], e.RiskMultiplier);
+                    [e.Target], e.RiskMultiplier, e.Id + ":open");
             })
-            .Where(e => e.QualifiedAtUtc <= now && e.EntryDeadlineUtc > now);
-        return main.Concat(vtb).OrderByDescending(e => e.QualifiedAtUtc).Take(512).ToArray();
+            .Where(e => e.QualifiedAtUtc <= now && e.EntryDeadlineUtc > now)
+            .Select(intent => WithGateDelivery(intent, vtbReceipt, now));
+        return main.Concat(vtb).OfType<Intent>().OrderByDescending(e => e.QualifiedAtUtc).Take(512).ToArray();
+    }
+
+    private static Intent? WithGateDelivery(Intent intent, Func<string?, TelegramDeliveryReceipt?> getReceipt, DateTime now)
+    {
+        if (string.IsNullOrWhiteSpace(intent.NotificationId) ||
+            getReceipt(intent.NotificationId) is not { Status: "Delivered", DeliveredAtUtc: { } delivered } receipt ||
+            receipt.Id != intent.NotificationId || delivered < intent.QualifiedAtUtc || delivered > now)
+            return null;
+        return intent with { TelegramDeliveredAtUtc = delivered };
     }
 }

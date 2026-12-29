@@ -14,6 +14,7 @@ class GateWorkerTests(unittest.TestCase):
             "qualifiedAtUtc": self.now.isoformat(),
             "entryDeadlineUtc": (self.now + timedelta(minutes=5)).isoformat(),
             "closeByUtc": (self.now + timedelta(hours=1)).isoformat(),
+            "notificationId": "telegram-entry", "telegramDeliveredAtUtc": self.now.isoformat(),
             "entry": 60, "stop": 62, "targets": [59, 58, 57], "riskMultiplier": 1,
         }
         self.config = {"maxEntryDriftBps": 25, "cfdSymbolSuffix": "",
@@ -37,6 +38,20 @@ class GateWorkerTests(unittest.TestCase):
                          (body["contract"], body["size"], body["tif"], body["price"]))
         self.assertEqual((Decimal(62), Decimal(58)),
                          (Decimal(body["tpsl_sl_trigger_price"]), Decimal(body["tpsl_tp_trigger_price"])))
+
+    def test_ledger_only_or_unconfirmed_entries_never_reach_order_planning(self):
+        for change in (
+            {"symbol": "WTI/USD"},
+            {"symbol": "SPX/USD"},
+            {"symbol": "CAKE/USDT"},
+            {"notificationId": None},
+            {"telegramDeliveredAtUtc": None},
+            {"telegramDeliveredAtUtc": (self.now - timedelta(seconds=1)).isoformat()},
+            {"telegramDeliveredAtUtc": (self.now + timedelta(seconds=1)).isoformat()},
+        ):
+            with self.subTest(change=change), self.assertRaises(GateError):
+                plan(self.client, self.config, self.signal | change, self.now, self.now)
+        self.client.request.assert_not_called()
 
     def test_cfd_short_uses_sell_side_and_attaches_stop_and_target(self):
         self.signal["symbol"] = "XAU/USD"
