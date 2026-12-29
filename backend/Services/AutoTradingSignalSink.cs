@@ -16,7 +16,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
         decimal Entry, decimal ZoneMin, decimal ZoneMax, decimal Stop,
         decimal[] Targets, decimal RiskMultiplier, string? NotificationId = null,
         DateTime? TelegramDeliveredAtUtc = null, string[]? Replaces = null,
-        string? EntryPolicy = null, int ContractVersion = 0);
+        string? EntryPolicy = null, int ContractVersion = 0, string? Timeframe = null);
     public record Candidate(Intent Signal);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly object gate = new();
@@ -27,7 +27,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     public bool CaptureMain(SignalResult signal, DateTime now, string? notificationId = null)
     {
         if (!signal.Triggered || signal.Grade is not ("A+" or "A" or "B")) return false;
-        if (MarketHours.MainLedgerOnly(signal.Symbol) ||
+        if (MarketHours.IsGateCfdMarket(signal.Symbol) ||
             MarketHours.LiquiditySweep15mLedgerOnly(signal.AnalysisTimeframe, signal.SetupModel.ToString()) ||
             MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.AnalysisTimeframe, signal.SetupModel.ToString())) return true;
         var duration = TimeframeConfig.Duration(TimeframeIntervals.ParseLabel(signal.AnalysisTimeframe) ?? Timeframe.H1);
@@ -102,7 +102,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     TelegramDeliveryReceipt? receipt;
                     if (s.Flow == "main")
                     {
-                        if (MarketHours.MainLedgerOnly(s.Symbol)) continue;
+                        if (MarketHours.IsGateCfdMarket(s.Symbol)) continue;
                         stillOpen = mainEntries.Any(e => e.Status == "Open" && e.BrokerClosedAtUtc is null && e.EntryNotificationId == s.NotificationId &&
                             !MarketHours.LiquiditySweep15mLedgerOnly(e.Timeframe, e.SetupModel) &&
                             !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel) &&
@@ -154,16 +154,16 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
         DateTime now)
     {
         var main = mainEntries.Where(e => e.Status == "Open" && e.BrokerClosedAtUtc is null
-            && e.DataProvider != GateCfdMarketDataProvider.ProviderName
+            && (e.DataProvider != GateCfdMarketDataProvider.ProviderName || MarketHours.IsGateCfdMarket(e.Symbol))
             && MarketHours.NewEntryBlockReason(e.Symbol, e.Timeframe, e.Grade, now, e.SetupModel) is null
             && e.QualifiedAtUtc <= now && e.QualifiedAtUtc.AddMinutes(5) > now
             && e.TrackingExpiryUtc > now)
             .Select(e => new Intent("main:" + e.Id, "main", e.Symbol, e.Direction, e.QualifiedAtUtc,
                 e.QualifiedAtUtc.AddMinutes(5), e.TrackingExpiryUtc, e.Entry, e.Entry, e.Entry, e.Stop,
-                [e.Tp1, e.Tp2, e.Tp3], 1m, e.EntryNotificationId))
+                [e.Tp1, e.Tp2, e.Tp3], 1m, e.EntryNotificationId, Timeframe: e.Timeframe))
             .Select(intent => WithGateDelivery(intent, mainReceipt, now));
         var vtb = vtbEntries.Where(e => e.Status == "Open" && e.ExitMode != SpxTrendRules.ExitMode
-            && !MarketHours.MainLedgerOnly(e.Symbol) && e.PriceSource != GateCfdMarketDataProvider.ProviderName
+            && !MarketHours.IsGateCfdMarket(e.Symbol) && e.PriceSource != GateCfdMarketDataProvider.ProviderName
             && !e.HiddenFromLedger && e.Target > 0 && MarketHours.NewEntriesAllowed(e.Symbol, now))
             .Select(e =>
             {

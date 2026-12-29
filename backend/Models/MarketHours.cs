@@ -48,8 +48,12 @@ public static class MarketHours
     // this set to resume alerting it.
     private static readonly HashSet<string> TelegramPaused = new(StringComparer.OrdinalIgnoreCase) { "CAKE/USDT" };
 
-    public static bool MainLedgerOnly(string symbol) => SetupCatalog.Instruments.Any(i =>
+    public static bool IsGateCfdMarket(string symbol) => SetupCatalog.Instruments.Any(i =>
         i.Source == DataSource.GateCfd && string.Equals(i.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsDailyOrWeekly(string timeframe) =>
+        string.Equals(timeframe, "Daily", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(timeframe, "Weekly", StringComparison.OrdinalIgnoreCase);
 
     public static bool LiquiditySweep15mLedgerOnly(string timeframe, string? setupModel) =>
         string.Equals(timeframe, "15m", StringComparison.OrdinalIgnoreCase) &&
@@ -57,8 +61,9 @@ public static class MarketHours
 
     public static bool GoldSetupLedgerOnly(string symbol, string timeframe, string? setupModel) =>
         string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&
-        !string.Equals(timeframe, "Daily", StringComparison.OrdinalIgnoreCase) &&
-        (string.Equals(setupModel, nameof(SetupModelType.BreakoutAndRetest), StringComparison.OrdinalIgnoreCase) ||
+        !IsDailyOrWeekly(timeframe) &&
+        (string.Equals(setupModel, nameof(SetupModelType.LiquiditySweepReversal), StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(setupModel, nameof(SetupModelType.BreakoutAndRetest), StringComparison.OrdinalIgnoreCase) ||
          string.Equals(setupModel, nameof(SetupModelType.TrendContinuationPullback), StringComparison.OrdinalIgnoreCase));
 
     // XAU/USD alerts on 1H and above are allowed throughout market hours.
@@ -80,7 +85,7 @@ public static class MarketHours
     {
         if (LiquiditySweep15mLedgerOnly(timeframe, setupModel)) return "15m Liquidity Sweep Reversal is ledger-only";
         if (GoldSetupLedgerOnly(symbol, timeframe, setupModel)) return "This XAU/USD strategy is ledger-only";
-        if (MainLedgerOnly(symbol)) return $"MAIN {symbol} is ledger-only";
+        if (IsGateCfdMarket(symbol) && !IsDailyOrWeekly(timeframe)) return $"Intraday MAIN {symbol} is ledger-only";
         if (TelegramPaused.Contains(symbol)) return "Telegram alerts are paused for this symbol";
         var isEth = string.Equals(symbol, "ETH/USDT", StringComparison.OrdinalIgnoreCase);
         if (isEth && timeframe is not ("Daily" or "Weekly") && setupModel != nameof(SetupModelType.RangeBoundaryRejection))
@@ -104,7 +109,8 @@ public static class MarketHours
         // approximation of its real CME Globex session - not exact (Globex has its own brief
         // daily settlement halt and slightly different weekend open), but close enough that a
         // paper-trade Telegram alert never fires while the real market is plainly shut.
-        var sessionGated = SetupCatalog.Instruments.Any(i => i.Symbol == symbol && i.Source is DataSource.TwelveData or DataSource.Yahoo);
+        var sessionGated = SetupCatalog.Instruments.Any(i => i.Symbol == symbol &&
+            i.Source is DataSource.TwelveData or DataSource.Yahoo or DataSource.GateCfd);
         return sessionGated && FxClosed(utc) ? "FX Telegram alerts pause while the market is closed" : null;
     }
 }

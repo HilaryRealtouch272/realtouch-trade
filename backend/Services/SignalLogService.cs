@@ -181,7 +181,8 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             if (MarketHours.LiquiditySweep15mLedgerOnly(keyParts[1], pending.Value.SetupModel)) return false;
             if (MarketHours.GoldSetupLedgerOnly(symbol, keyParts[1],
                 pending.Value.SetupModel ?? nameof(SetupModelType.BreakoutAndRetest))) return false;
-            return !MarketHours.MainLedgerOnly(symbol) && MarketHours.NewEntriesAllowed(symbol, now);
+            return (!MarketHours.IsGateCfdMarket(symbol) || MarketHours.IsDailyOrWeekly(keyParts[1])) &&
+                MarketHours.NewEntriesAllowed(symbol, now);
         }
     }
 

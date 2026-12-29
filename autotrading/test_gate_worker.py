@@ -66,6 +66,25 @@ class GateWorkerTests(unittest.TestCase):
         self.assertEqual(("XAUUSD", 1, "0.01", "62.00", "58.00"),
                          (body["symbol"], body["side"], body["volume"], body["price_sl"], body["price_tp"]))
 
+    def test_new_cfd_markets_accept_only_daily_and_weekly_main_signals(self):
+        for symbol, contract in {"BRENT/USD": "XBRUSD", "XAG/USD": "XAGUSD",
+                                 "WTI/USD": "XTIUSD", "SPX/USD": "US500"}.items():
+            self.config["markets"][symbol] = {"size": "0.02", "sizeStep": "0.01", "sizePolicy": "minimum_or_fixed"}
+            for timeframe in ("Daily", "Weekly"):
+                with self.subTest(symbol=symbol, timeframe=timeframe):
+                    signal = self.signal | {"symbol": symbol, "timeframe": timeframe}
+                    self.client.request.side_effect = [
+                        {"data": {"list": [{"symbol": contract, "price_precision": 2,
+                                            "min_order_volume": "0.03", "max_order_volume": "10"}]}},
+                        {"data": {"status": "open", "bid_price": "60.01"}},
+                    ]
+                    path, body = plan(self.client, self.config, signal, self.now, self.now)
+                    self.assertEqual(("/tradfi/orders", contract, "0.03", "58.00"),
+                                     (path, body["symbol"], body["volume"], body["price_tp"]))
+            for change in ({"timeframe": "4H"}, {"timeframe": "Daily", "flow": "vtb"}):
+                with self.subTest(symbol=symbol, change=change), self.assertRaisesRegex(GateError, "excluded"):
+                    validate_intent(self.signal | {"symbol": symbol} | change, self.now, self.now)
+
     def test_futures_does_not_round_position_size_up_to_broker_minimum(self):
         self.config["markets"]["SOL/USDT"]["size"] = "0.9"
         self.client.request.side_effect = [

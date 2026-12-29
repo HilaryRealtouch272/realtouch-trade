@@ -17,10 +17,14 @@ from signal_feed import EXPECTED_URL, FeedError, NoRedirect, SignedSignalFeed, t
 
 
 FUTURES = "/futures/usdt"
+HIGHER_TIMEFRAME_CFD_MARKETS = {
+    "BRENT/USD": "XBRUSD", "XAG/USD": "XAGUSD", "WTI/USD": "XTIUSD", "SPX/USD": "US500",
+}
 MARKETS = {
     "BTC/USDT": "BTC_USDT", "ETH/USDT": "ETH_USDT", "SOL/USDT": "SOL_USDT",
     "CAKE/USDT": "CAKE_USDT", "EUR/USD": "EURUSD", "GBP/USD": "GBPUSD",
-    "GBP/JPY": "GBPJPY", "XAU/USD": "XAUUSD", "WTI/USD": "XTIUSD", "SPX/USD": "US500",
+    "GBP/JPY": "GBPJPY", "XAU/USD": "XAUUSD",
+    **HIGHER_TIMEFRAME_CFD_MARKETS,
 }
 
 
@@ -83,7 +87,8 @@ def validate_intent(signal, now, start):
     symbol = signal["symbol"]
     if flow not in ("main", "vtb") or symbol not in MARKETS:
         raise GateError("Unsupported flow or market")
-    if symbol in ("BRENT/USD", "XAG/USD", "WTI/USD", "SPX/USD", "CAKE/USDT"):
+    if symbol == "CAKE/USDT" or (symbol in HIGHER_TIMEFRAME_CFD_MARKETS and
+                                (flow != "main" or signal.get("timeframe") not in ("Daily", "Weekly"))):
         raise GateError("Market is excluded from Gate live execution")
     lagos_day = (now + timedelta(hours=1)).weekday()
     fx_closed = now.weekday() == 5 or (now.weekday() == 4 and now.hour >= 22) or (

@@ -159,6 +159,10 @@ public class SignalDeliveryTests : IDisposable
     [InlineData("XAU/USD", "1H", SetupModelType.RangeBoundaryRejection)]
     [InlineData("XAU/USD", "Daily", SetupModelType.BreakoutAndRetest)]
     [InlineData("XAU/USD", "Daily", SetupModelType.TrendContinuationPullback)]
+    [InlineData("XAU/USD", "Daily", SetupModelType.LiquiditySweepReversal)]
+    [InlineData("XAU/USD", "Weekly", SetupModelType.LiquiditySweepReversal)]
+    [InlineData("XAU/USD", "Weekly", SetupModelType.BreakoutAndRetest)]
+    [InlineData("XAU/USD", "Weekly", SetupModelType.TrendContinuationPullback)]
     public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished(string symbol, string timeframe, SetupModelType model)
     {
         var http = new Http();
@@ -172,7 +176,19 @@ public class SignalDeliveryTests : IDisposable
         var alerts = new SignalAlertService(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
             clock: () => Now, autoTrading: sink);
         var result = Triggered();
-        result = result with { Signal = result.Signal! with { ExpiryUtc = Now.AddHours(-3) } };
+        result = result with
+        {
+            InstrumentSymbol = symbol,
+            Timeframe = timeframe,
+            Signal = result.Signal! with
+            {
+                Symbol = symbol,
+                AnalysisTimeframe = timeframe,
+                EntryTimeframe = timeframe,
+                SetupModel = model,
+                ExpiryUtc = Now.AddHours(-3)
+            }
+        };
 
         await alerts.CheckAndNotifyAsync([result]);
         await ledger.RecordAndTrackAsync([result]);
@@ -196,13 +212,17 @@ public class SignalDeliveryTests : IDisposable
     }
 
     [Theory]
-    [InlineData(SetupModelType.BreakoutAndRetest)]
-    [InlineData(SetupModelType.TrendContinuationPullback)]
-    public async Task PausedGoldSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(SetupModelType model)
+    [InlineData(SetupModelType.BreakoutAndRetest, "1H")]
+    [InlineData(SetupModelType.TrendContinuationPullback, "1H")]
+    [InlineData(SetupModelType.LiquiditySweepReversal, "15m")]
+    [InlineData(SetupModelType.LiquiditySweepReversal, "1H")]
+    [InlineData(SetupModelType.LiquiditySweepReversal, "4H")]
+    public async Task PausedGoldSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(SetupModelType model, string timeframe)
     {
         var http = new Http();
         var config = Config();
         config["AutoTrading:Enabled"] = "true";
+        config["AutoTrading:GateEnabled"] = "true";
         config["AutoTrading:FeedSigningKey"] = new string('x', 48);
         var env = new Env(_root);
         var notifier = new TelegramNotifier(http, config);
@@ -211,7 +231,7 @@ public class SignalDeliveryTests : IDisposable
         var alerts = new SignalAlertService(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
             clock: () => Now, autoTrading: sink);
         var result = Triggered();
-        var signal = result.Signal! with { Symbol = "XAU/USD", SetupModel = model };
+        var signal = result.Signal! with { Symbol = "XAU/USD", SetupModel = model, AnalysisTimeframe = timeframe };
         result = result with { InstrumentSymbol = signal.Symbol, Signal = signal };
 
         await alerts.CheckAndNotifyAsync([result]);
@@ -244,6 +264,7 @@ public class SignalDeliveryTests : IDisposable
             Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));
         Assert.Empty(payload.RootElement.GetProperty("signals").EnumerateArray());
         Assert.Empty(payload.RootElement.GetProperty("telegramSignals").EnumerateArray());
+        Assert.Empty(payload.RootElement.GetProperty("gateSignals").EnumerateArray());
     }
 
     [Fact]

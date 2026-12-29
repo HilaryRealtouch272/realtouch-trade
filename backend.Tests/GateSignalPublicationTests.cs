@@ -38,6 +38,15 @@ public class GateSignalPublicationTests
             var queued = eth with { Id = "queued-eth", EntryNotificationId = "queued" };
             var future = eth with { Id = "future-eth", EntryNotificationId = "future" };
             var silver = eth with { Id = "silver-test", Symbol = "XAG/USD", DataProvider = GateCfdMarketDataProvider.ProviderName };
+            var higherTimeframe = new[] { "BRENT/USD", "XAG/USD", "WTI/USD", "SPX/USD", "XAU/USD" }
+                .SelectMany(symbol => new[] { "Daily", "Weekly" }.SelectMany(timeframe =>
+                    new[] { "LiquiditySweepReversal", "BreakoutAndRetest", "TrendContinuationPullback", "RangeBoundaryRejection" }
+                        .Select(model => silver with
+                        {
+                            Id = $"{symbol}:{timeframe}:{model}", Symbol = symbol, Timeframe = timeframe, SetupModel = model,
+                            DataProvider = symbol == "XAU/USD" ? eth.DataProvider : silver.DataProvider
+                        })))
+                .ToArray();
             var vtb = new VtbSignalService.VtbLogEntry("bitcoin", "BTC/USDT", "Long", now.AddDays(-1),
                 90000m, 89000m, 92000m, 1000m, "Open", null, null, null, null, 1m, ConfirmedAtUtc: now);
             var brent = vtb with { Id = "brent-test", Symbol = "BRENT/USD", PriceSource = GateCfdMarketDataProvider.ProviderName };
@@ -49,7 +58,7 @@ public class GateSignalPublicationTests
                 null => null,
                 _ => new(id, "Delivered", now, DeliveredAtUtc: now)
             };
-            Assert.True(sink.Publish([eth, noAlert, blockedEth, gbpSweep, queued, future, silver], [vtb, brent, wti],
+            Assert.True(sink.Publish([eth, noAlert, blockedEth, gbpSweep, queued, future, silver, .. higherTimeframe], [vtb, brent, wti],
                 Receipt, Receipt, file, now));
             using var envelope = JsonDocument.Parse(File.ReadAllText(file));
             using var decoded = JsonDocument.Parse(Convert.FromBase64String(envelope.RootElement.GetProperty("payload").GetString()!));
@@ -60,7 +69,13 @@ public class GateSignalPublicationTests
             if (gateEnabled)
             {
                 var intents = gate.EnumerateArray().ToArray();
-                Assert.Equal(new[] { "main:eth", "vtb:bitcoin" }, intents.Select(i => i.GetProperty("id").GetString()).Order());
+                var expectedIds = higherTimeframe.Select(e => "main:" + e.Id).Concat(["main:eth", "vtb:bitcoin"]).Order();
+                Assert.Equal(expectedIds, intents.Select(i => i.GetProperty("id").GetString()).Order());
+                foreach (var entry in higherTimeframe)
+                {
+                    var intent = Assert.Single(intents, i => i.GetProperty("id").GetString() == "main:" + entry.Id);
+                    Assert.Equal(entry.Timeframe, intent.GetProperty("timeframe").GetString());
+                }
                 Assert.All(intents, intent => Assert.Equal(now, intent.GetProperty("telegramDeliveredAtUtc").GetDateTime()));
             }
         }
