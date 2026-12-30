@@ -4,7 +4,7 @@
   "description": "Multi-market setup analysis and signal tracking.",
   "start_url": "./",
   "scope": "./",
-  "display": "standalone",
+  "display": "minimal-ui",
   "background_color": "#081411",
   "theme_color": "#081411",
   "icons": [

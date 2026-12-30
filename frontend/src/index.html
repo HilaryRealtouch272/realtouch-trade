@@ -11,7 +11,14 @@
        guess, which checks the domain root - unreliable for a GitHub Pages
        project site served from a subpath (/realtouch-trade/), not the root. -->
   <link rel="icon" type="image/png" href="logo.png">
-  <link rel="manifest" href="manifest.webmanifest">
+  <script>
+    const appManifest = document.createElement('link');
+    appManifest.rel = 'manifest';
+    appManifest.href = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android'
+      ? 'manifest.webmanifest'
+      : 'manifest-standalone.webmanifest';
+    document.head.append(appManifest);
+  </script>
   <link rel="apple-touch-icon" sizes="180x180" href="icons/app-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

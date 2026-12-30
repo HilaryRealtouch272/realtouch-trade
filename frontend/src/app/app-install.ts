@@ -14,7 +14,7 @@ export function bindAppInstall(): void {
   const isAppleMobile = /iPad|iPhone|iPod/.test(browser.userAgent) ||
     (/Macintosh/.test(browser.userAgent) && browser.maxTouchPoints > 1);
   const isAndroid = /Android/.test(browser.userAgent);
-  if (browser.standalone || window.matchMedia('(display-mode: standalone)').matches) return;
+  if (browser.standalone || window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui)').matches) return;
 
   let prompt: WebAppInstallPrompt | undefined;
   let installed = false;
