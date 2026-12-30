@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {matches, signalEvents, validSubscription} from './events.mjs';
+
+const time = '2026-12-30T10:00:00Z';
+const row = {
+  id: 'triggered-row', symbol: 'ETH/USDT', timeframe: 'Weekly', setupModel: 'RangeBoundaryRejection',
+  entry: 1600, entryTimeUtc: time, tp1: 1500, tp1HitAtUtc: '2026-12-30T10:10:00Z',
+  tp2: 1400, tp2HitAtUtc: '2026-12-30T10:20:00Z'
+};
+const pending = {...row, status: 'Watchlist', triggered: false, grade: 'B',
+  sourceSetupId: 'pending-setup', detectedAtUtc: time, expiryUtc: '2026-12-31T00:00:00Z'};
+
+test('pending, trigger, each take-profit, stop and expiry are distinct dashboard events', () => {
+  const snapshot = {generatedAtUtc: time, results: [{success: true, signal: pending},
+    {success: false, signal: {...pending, sourceSetupId: 'unavailable'}}]};
+  const events = signalEvents(snapshot, [
+    {...row, status: 'Expired', closedAtUtc: '2026-12-30T10:40:00Z'},
+    {...row, id: 'stopped-row', status: 'StoppedOut', entryTimeUtc: null, tp1HitAtUtc: null,
+      tp2HitAtUtc: null, stopHitAtUtc: '2026-12-30T10:30:00Z'}
+  ]);
+  assert.deepEqual(events.map(event => event.kind),
+    ['pending', 'triggered', 'take-profit', 'take-profit', 'stop-loss', 'expired']);
+  assert.equal(new Set(events.map(event => event.id)).size, events.length);
+  assert.equal(signalEvents({...snapshot, results: [{success: true, signal: {...pending,
+    detectedAtUtc: '2026-12-30T10:01:00Z'}}]}, [])[0].id, events[0].id);
+  assert.equal(matches(events.at(-1), {
+    kinds: ['expired'], symbols: ['ETH/USDT'], strategies: ['RangeBoundaryRejection']
+  }), true);
+  assert.equal(matches(events.at(-1), {
+    kinds: ['expired'], symbols: ['BTC/USDT'], strategies: []
+  }), false);
+});
+
+test('only recognized HTTPS push endpoints with valid key lengths can be registered', () => {
+  const keys = {p256dh: 'A'.repeat(87), auth: 'A'.repeat(22)};
+  assert.equal(validSubscription({endpoint: 'https://web.push.apple.com/Q', keys}), true);
+  assert.equal(validSubscription({endpoint: 'https://fcm.googleapis.com/fcm/send/Q', keys}), true);
+  assert.equal(validSubscription({endpoint: 'https://push.apple.com.example.org/Q', keys}), false);
+  assert.equal(validSubscription({endpoint: 'https://127.0.0.1/Q', keys}), false);
+});

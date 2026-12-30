@@ -77,6 +77,15 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .install-dialog ol { margin: 14px 0 20px; padding-left: 20px; line-height: 1.6; }
 .install-dialog li + li { margin-top: 5px; }
 .install-dialog form { display: flex; justify-content: flex-end; }
+.notification-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
+.notification-dialog p { margin: 10px 0; color: var(--muted); }
+.notification-dialog fieldset, .notification-dialog details { margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+.notification-dialog label { display: flex; align-items: center; gap: 7px; min-height: 32px; cursor: pointer; }
+.notification-dialog input { accent-color: var(--accent); }
+.notification-dialog summary { cursor: pointer; padding-block: 4px; }
+.notification-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 10px; }
+.notification-dialog form { flex-wrap: wrap; gap: 8px; }
+.notification-dialog [hidden] { display: none; }
 .content { max-width: 1700px; margin: 0 auto; padding: 25px 30px 100px; }
 .summary-strip { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line-soft); border-radius: var(--radius); background: linear-gradient(120deg, rgba(82,212,156,.025), transparent 46%); overflow: hidden; }
 .summary-strip article { min-height: 89px; padding: 18px 21px; border-right: 1px solid var(--line-soft); position: relative; }

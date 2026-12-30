@@ -15,6 +15,7 @@
       <button class="nav-item" data-view="watchlist" type="button"><span class="nav-icon">☆</span><span>Watchlist</span><span class="nav-count" id="watchCount">0</span></button>
       <button class="nav-item" id="trackerNavItem" type="button"><span class="nav-icon">🔒</span><span>Signal Tracker</span></button>
       <button class="nav-item" id="installApp" type="button" hidden><span class="nav-icon" aria-hidden="true">↓</span><span>Install app</span></button>
+      <button class="nav-item" id="appNotifications" type="button"><span class="nav-icon" aria-hidden="true">♢</span><span>Notifications</span></button>
     </nav>
 
     <div class="sidebar-section">
@@ -166,6 +167,35 @@
     <li>Confirm the installation.</li>
   </ol>
   <form method="dialog"><button type="submit" class="btn" autofocus>Done</button></form>
+</dialog>
+
+<dialog class="install-dialog notification-dialog" id="notificationDialog" aria-labelledby="notificationTitle">
+  <h2 id="notificationTitle">Signal notifications</h2>
+  <p>Choose which dashboard signals to receive on this device.</p>
+  <fieldset>
+    <legend>Events</legend>
+    <label><input name="kind" type="checkbox" value="pending"> Pending</label>
+    <label><input name="kind" type="checkbox" value="triggered"> Triggered</label>
+    <label><input name="kind" type="checkbox" value="take-profit"> Take Profit (TP1, TP2, TP3)</label>
+    <label><input name="kind" type="checkbox" value="stop-loss"> Stop Loss</label>
+    <label><input name="kind" type="checkbox" value="expired"> Expired</label>
+  </fieldset>
+  <details>
+    <summary>Pairs</summary>
+    <p>Leave all unchecked to receive alerts for every pair.</p>
+    <div class="notification-options" id="notificationPairs"></div>
+  </details>
+  <details>
+    <summary>Strategies</summary>
+    <p>Leave all unchecked to receive alerts for every strategy.</p>
+    <div class="notification-options" id="notificationStrategies"></div>
+  </details>
+  <p id="notificationStatus" role="status"></p>
+  <form method="dialog">
+    <button type="button" class="btn" id="disableNotifications" hidden>Turn off</button>
+    <button type="submit" class="btn">Done</button>
+    <button type="button" class="btn primary" id="saveNotifications" disabled>Enable</button>
+  </form>
 </dialog>
 
 <div class="modal-backdrop" id="compareModal" hidden>

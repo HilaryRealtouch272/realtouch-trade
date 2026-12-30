@@ -7,6 +7,7 @@
 // Data calls and keys server-side, never exposed to the browser.
 import { AfterViewInit, Component } from '@angular/core';
 import { bindAppInstall } from './app-install';
+import { bindAppNotifications } from './app-notifications';
 
 const API_BASE = 'http://localhost:5266';
 
@@ -2334,6 +2335,7 @@ function initApp() {
 export class AppComponent implements AfterViewInit {
   ngAfterViewInit(): void {
     bindAppInstall();
+    bindAppNotifications(instruments.map(instrument => instrument.symbol));
     initApp();
   }
 }
