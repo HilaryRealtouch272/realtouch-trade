@@ -39,3 +39,12 @@ test('only recognized HTTPS push endpoints with valid key lengths can be registe
   assert.equal(validSubscription({endpoint: 'https://push.apple.com.example.org/Q', keys}), false);
   assert.equal(validSubscription({endpoint: 'https://127.0.0.1/Q', keys}), false);
 });
+
+test('Pending alert labels the planned entry, stop and every available target', () => {
+  const signal = {...pending, direction: 'Short', preferredEntry: 1600.123456789, stop: 1650, tp3: 1300};
+  const eventFor = signal => signalEvents({generatedAtUtc: time, results: [{success: true, signal}]}, [])[0];
+  assert.equal(eventFor(signal).body,
+    'Entry 1600.12346 · SL 1650 · TP1 1500 · TP2 1400 · TP3 1300 · Short · Range Boundary Rejection');
+  assert.equal(eventFor({...signal, tp3: null}).body,
+    'Entry 1600.12346 · SL 1650 · TP1 1500 · TP2 1400 · Short · Range Boundary Rejection');
+});
