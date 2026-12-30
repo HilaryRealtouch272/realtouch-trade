@@ -6,6 +6,7 @@
 // the old /api/setups v1 heuristic) - the backend holds the Bybit/Twelve
 // Data calls and keys server-side, never exposed to the browser.
 import { AfterViewInit, Component } from '@angular/core';
+import { bindAppInstall } from './app-install';
 
 const API_BASE = 'http://localhost:5266';
 
@@ -2332,6 +2333,7 @@ function initApp() {
 })
 export class AppComponent implements AfterViewInit {
   ngAfterViewInit(): void {
+    bindAppInstall();
     initApp();
   }
 }

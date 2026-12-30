@@ -14,6 +14,7 @@
       <button class="nav-item" data-view="compare" type="button"><span class="nav-icon">⇄</span><span>Compare</span><span class="nav-count" id="navCompareCount">0</span></button>
       <button class="nav-item" data-view="watchlist" type="button"><span class="nav-icon">☆</span><span>Watchlist</span><span class="nav-count" id="watchCount">0</span></button>
       <button class="nav-item" id="trackerNavItem" type="button"><span class="nav-icon">🔒</span><span>Signal Tracker</span></button>
+      <button class="nav-item" id="installApp" type="button" hidden><span class="nav-icon" aria-hidden="true">↓</span><span>Install app</span></button>
     </nav>
 
     <div class="sidebar-section">
@@ -151,6 +152,21 @@
   <button class="btn primary" id="openCompare" type="button">Compare setups</button>
   <button class="icon-button" id="closeCompare" type="button" aria-label="Clear comparison">×</button>
 </div>
+
+<dialog class="install-dialog" id="installDialog" aria-labelledby="installTitle">
+  <h2 id="installTitle">Install Realtouch</h2>
+  <ol id="installApple">
+    <li>Open this dashboard in Safari and tap <strong>Share</strong>.</li>
+    <li>Tap <strong>Add to Home Screen</strong>.</li>
+    <li>Enable <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.</li>
+  </ol>
+  <ol id="installAndroid">
+    <li>Open this dashboard in Chrome and tap the three-dot menu.</li>
+    <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+    <li>Confirm the installation.</li>
+  </ol>
+  <form method="dialog"><button type="submit" class="btn" autofocus>Done</button></form>
+</dialog>
 
 <div class="modal-backdrop" id="compareModal" hidden>
   <section class="compare-modal" role="dialog" aria-modal="true" aria-labelledby="compareTitle">

@@ -70,6 +70,13 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .scan-time strong { margin-top: 3px; color: var(--muted); font: 9px "DM Mono", monospace; }
 .avatar { width: 35px; height: 35px; border: 1px solid rgba(82,212,156,.25); background: var(--green-soft); color: var(--green); border-radius: 50%; font: 600 10px "DM Mono", monospace; }
 .mobile-menu { display: none; border: 0; background: transparent; font-size: 20px; }
+#installApp[hidden] { display: none; }
+.install-dialog { width: min(420px, calc(100% - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.install-dialog::backdrop { background: rgba(4, 10, 8, .74); }
+.install-dialog h2 { margin: 0; font-size: 18px; }
+.install-dialog ol { margin: 14px 0 20px; padding-left: 20px; line-height: 1.6; }
+.install-dialog li + li { margin-top: 5px; }
+.install-dialog form { display: flex; justify-content: flex-end; }
 .content { max-width: 1700px; margin: 0 auto; padding: 25px 30px 100px; }
 .summary-strip { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line-soft); border-radius: var(--radius); background: linear-gradient(120deg, rgba(82,212,156,.025), transparent 46%); overflow: hidden; }
 .summary-strip article { min-height: 89px; padding: 18px 21px; border-right: 1px solid var(--line-soft); position: relative; }
