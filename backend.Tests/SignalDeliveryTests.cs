@@ -611,6 +611,40 @@ public class SignalDeliveryTests : IDisposable
         Assert.Equal(2, http.Calls);
     }
 
+    [Theory]
+    [InlineData("StoppedOut", false)]
+    [InlineData("Tp2Hit", true)]
+    public async Task OutcomeDeduplicationIgnoresLegacyPrecisionChanges(string previousMilestone, bool shouldAnnounce)
+    {
+        var saved = SignalLogService.CreateEntry(Triggered(), Now.AddHours(-2)) with
+        {
+            EntryAlertDelivered = true, Status = "StoppedOut", ClosedAtUtc = Now.AddHours(-1),
+            RealizedR = -1m, NetRealizedR = -1.1377102448640044m
+        };
+        var stateDir = Path.Combine(_root, ".cache");
+        DiskCache.Save(Path.Combine(stateDir, "signal-log.json"), new[] { saved });
+        DiskCache.Save(Path.Combine(stateDir, "outcome-alert-state.json"), new Dictionary<string, string>
+        {
+            [saved.Id] = $"{previousMilestone}|||{saved.ClosedAtUtc!.Value.Ticks}|-1|-1.1377102448640043778637683246|Stopped Out"
+        });
+        var env = new Env(_root);
+        var http = new Http();
+        var config = Config();
+        var queue = new TelegramDeliveryOutbox(http, config, env, NullLogger.Instance);
+        var notifier = new TelegramNotifier(queue, config);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var ledger = new SignalLogService(notifier, env, NullLogger<SignalLogService>.Instance,
+                clock: () => Now, delivery: queue);
+            await ledger.RecordAndTrackAsync([]);
+            await queue.FlushAsync();
+        }
+
+        Assert.Equal(shouldAnnounce ? 1 : 0, http.Calls);
+        Assert.Equal(shouldAnnounce ? "Delivered" : null, queue.Get($"outcome:{saved.Id}:StoppedOut")?.Status);
+    }
+
     [Fact]
     public async Task RetryingEntryCannotAuthorizeTpUntilDeliveryIsConfirmed()
     {

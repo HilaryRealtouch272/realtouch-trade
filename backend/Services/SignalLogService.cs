@@ -197,8 +197,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
         return entry is not null && !MarketHours.GoldSetupLedgerOnly(entry.Symbol, entry.Timeframe, entry.SetupModel) && EntryWasDelivered(entry);
     }
 
-    // Which outcome event (see OutcomeSignature) was last actually sent to Telegram for each entry
-    // ID, so a restart or a later scan that recomputes the same already-reported event never resends it.
+    // Last outcome milestone accepted for Telegram delivery for each entry.
     private readonly string _outcomeAlertStatePath = Path.Combine(env.ContentRootPath, ".cache", "outcome-alert-state.json");
     private readonly Dictionary<string, string> _lastOutcomeSent =
         DiskCache.Load<Dictionary<string, string>>(Path.Combine(env.ContentRootPath, ".cache", "outcome-alert-state.json")) ?? new();
@@ -285,35 +284,29 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             }
             if (!ShouldSendOutcome(entry, UtcNow)) continue;
 
-            // Idempotent delivery: the exact same lifecycle event for this entry is never sent twice,
-            // even if a later scan (or a restart replaying candles it already applied) reports the
-            // same status again. A genuinely NEW event - say TP1 then later TP2 - still sends, because
-            // its signature differs.
-            var signature = OutcomeSignature(entry);
+            // A milestone belongs to a trade and is independent of recomputed values in its message.
             bool alreadySent;
-            lock (_lock) { alreadySent = _lastOutcomeSent.TryGetValue(entry.Id, out var prev) && prev == signature; }
+            lock (_lock)
+            {
+                // Existing state used a pipe-separated signature with the milestone first.
+                alreadySent = _lastOutcomeSent.TryGetValue(entry.Id, out var previous) &&
+                    (previous == entry.Status || previous.StartsWith(entry.Status + "|", StringComparison.Ordinal));
+            }
             if (alreadySent) continue;
 
             var (success, error) = await telegram.SendAsync(FormatOutcomeMessage(entry),
-                notificationId: $"outcome:{entry.Id}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)))}");
+                notificationId: $"outcome:{entry.Id}:{entry.Status}");
             if (success)
             {
                 lock (_lock)
                 {
-                    _lastOutcomeSent[entry.Id] = signature;
+                    _lastOutcomeSent[entry.Id] = entry.Status;
                     DiskCache.Save(_outcomeAlertStatePath, _lastOutcomeSent);
                 }
             }
             else logger.LogWarning("Outcome Telegram alert failed for {Symbol} {Timeframe} ({Status}): {Error}", entry.Symbol, entry.Timeframe, entry.Status, error);
         }
     }
-
-    // Identifies exactly what the outcome alert would say - every field that actually appears in
-    // FormatOutcomeMessage. Two different real events (e.g. TP1 then TP2) always produce different
-    // signatures; the same event recomputed later always produces the same one.
-    private static string OutcomeSignature(QualificationLogEntry entry) => string.Join("|",
-        entry.Status, entry.Tp1HitAtUtc?.Ticks, entry.Tp2HitAtUtc?.Ticks, entry.ClosedAtUtc?.Ticks,
-        entry.RealizedR, entry.NetRealizedR, entry.FinalOutcome);
 
     // One-minute candles for every open trade whose market has a fine feed,
     // fetched from each trade's watermark. A failed fetch just leaves that trade
