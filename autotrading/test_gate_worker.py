@@ -64,6 +64,14 @@ class GateWorkerTests(unittest.TestCase):
         self.assertTrue(fallback)
         self.assertEqual(("1.27241", "1.27441", "1.27175"),
                          (body["price"], body["price_sl"], body["price_tp"]))
+        self.signal["minimumRewardRisk"] = 2
+        self.client.request.side_effect = [
+            {"data": {"list": [{"symbol": "GBPUSD", "price_precision": 5,
+                                "min_order_volume": "0.01", "max_order_volume": "10"}]}},
+            {"data": {"status": "open", "bid_price": "1.27241"}},
+        ]
+        with self.assertRaisesRegex(GateError, "0.33R is below the 2R minimum"):
+            plan(self.client, self.config, self.signal, self.now, self.now)
 
     def test_ledger_only_or_unconfirmed_entries_never_reach_order_planning(self):
         for change in (

@@ -145,6 +145,21 @@ def main_fallback_protection(quote, entry, stop, target, is_long, tick):
     return stop, target
 
 
+def compliant_main_entry(signal, quote, stop, target, is_long):
+    minimum = signal.get("minimumRewardRisk")
+    if signal["flow"] != "main" or minimum is None:
+        return
+    minimum = num(minimum)
+    if minimum <= 0:
+        raise GateError("Invalid MAIN reward-to-risk minimum")
+    direction = 1 if is_long else -1
+    risk = direction * (quote - stop)
+    reward = direction * (target - quote)
+    if risk <= 0 or reward < risk * minimum:
+        ratio = reward / risk if risk > 0 else 0
+        raise GateError(f"Gate TP2 reward-to-risk {ratio:.2f}R is below the {minimum:g}R minimum")
+
+
 def plan(client, config, signal, now, start):
     entry, stop, target, is_long = validate_intent(signal, now, start)
     symbol = signal["symbol"]
@@ -183,6 +198,12 @@ def plan(client, config, signal, now, start):
             limit = quote
         elif not protected:
             raise GateError("Rounded Gate prices cannot form a protected IOC order")
+        compliant_main_entry(signal, quote, stop, target, is_long)
+        if limit != quote:
+            try:
+                compliant_main_entry(signal, limit, stop, target, is_long)
+            except GateError:
+                limit = quote
         minimum = num(meta["order_size_min"])
         if minimum <= 0:
             raise GateError("Invalid Gate contract minimum")
@@ -228,6 +249,7 @@ def plan(client, config, signal, now, start):
             raise
         fallback = True
         stop, target = main_fallback_protection(quote, entry, original_stop, original_target, is_long, tick)
+    compliant_main_entry(signal, quote, stop, target, is_long)
     return "/tradfi/orders", {"symbol": contract, "side": 2 if is_long else 1,
                               "price_type": "market", "price": wire(quote), "volume": wire(size),
                               "price_tp": wire(target), "price_sl": wire(stop)}, fallback

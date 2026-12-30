@@ -250,6 +250,10 @@ public class SignalOrchestrator(
                     $"Hard economic-calendar veto active: {calendarVeto.Reason}", instrument.Symbol, timeframeLabel, evaluations, lastPrice, completedCandles);
             }
 
+            if (tradePlan.RewardToRisk < SetupModels.MinRewardToRisk(displayTimeframe))
+                return new OrchestratorResult(false, null, "Projected TP2 reward-to-risk is below the timeframe minimum",
+                    instrument.Symbol, timeframeLabel, evaluations, lastPrice, completedCandles);
+
             var newsCatalyst = await GetNewsCatalyst(instrument.Symbol, candidate.Direction);
 
             // LiquiditySweepReversal is a counter-trend reversal call by nature -
@@ -432,6 +436,8 @@ public class SignalOrchestrator(
         // independent families) and the plan (and so the risk distance) exist.
         var riskDistance = tradePlan is null ? 0m : Math.Abs(tradePlan.Entry.PreferredEntry - tradePlan.Stop.Price);
         var commonFailures = EvaluateCommonGates(score.Families.Count(f => f.Points > 0), riskDistance, RoundTripCostPrice(instrument.Symbol));
+        if (tradePlan is not null && tradePlan.RewardToRisk < SetupModels.MinRewardToRisk(displayTimeframe))
+            commonFailures.Add(ReasonCode.REWARD_RISK_TOO_LOW);
         failedGates.AddRange(commonFailures);
 
         // Market Condition routing (an unresolved condition trades nothing) and, for

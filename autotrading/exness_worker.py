@@ -332,6 +332,8 @@ class Worker:
         if partial_target is not None and not (0 < direction * (partial_target - closing_price)
                                                < direction * (targets[0] - closing_price)):
             partial_target = None
+        if market_main:
+            self.check_main_reward_risk(s, price, stop, targets[0])
         if not self.telegram_execution and min(direction * (t - price) for t in targets) / abs(price - stop) < self.c["minimumRewardRisk"]:
             raise Blocked("Insufficient remaining reward/risk")
         positive(a.equity)
@@ -393,10 +395,24 @@ class Worker:
             checked = self.mt.order_check(request)
             if market_main and not fallback and getattr(checked, "retcode", None) == 10016:
                 request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
+                self.check_main_reward_risk(s, price, request["sl"], request["tp"])
                 checked = self.mt.order_check(request)
             if checked is None or checked.retcode != 0:
                 raise Blocked(self.preflight_reason(checked, request))
         return requests
+
+    @staticmethod
+    def check_main_reward_risk(signal, price, stop, target):
+        minimum = signal.get("minimumRewardRisk")
+        if minimum is None:
+            return
+        minimum = positive(minimum)
+        direction = 1 if signal["side"] == "Long" else -1
+        risk = direction * (price - stop)
+        reward = direction * (target - price)
+        ratio = reward / risk if risk > 0 else 0
+        if ratio < minimum and not math.isclose(ratio, minimum, rel_tol=1e-10):
+            raise Blocked(f"Broker TP2 reward-to-risk {ratio:.2f}R is below the {minimum:g}R minimum")
 
     @staticmethod
     def main_protection_valid(info, tick, long, stop, target):
@@ -501,6 +517,7 @@ class Worker:
                             not self.main_protection_valid(info, tick, s["side"] == "Long", *original))
                 if fallback:
                     request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
+                self.check_main_reward_risk(s, current, request["sl"], request["tp"])
             positions = self.positions()
             self.daily_guard(a, positions, send_now)
             per_lot = self.mt.order_calc_profit(request["type"], request["symbol"], 1.0, current, request["sl"])
@@ -519,6 +536,7 @@ class Worker:
             if market_main and not fallback and getattr(check, "retcode", None) == 10016:
                 fallback = True
                 request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
+                self.check_main_reward_risk(s, current, request["sl"], request["tp"])
                 check = self.mt.order_check(request)
             if check is None or check.retcode != 0:
                 self.store.leg_status(leg_id, "Cancelled", self.preflight_reason(check, request))

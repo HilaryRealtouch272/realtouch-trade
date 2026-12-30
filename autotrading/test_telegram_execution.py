@@ -198,6 +198,15 @@ class TelegramExecutionTests(unittest.TestCase):
         self.assertEqual((1.311, 1.30878, 1.31252), tuple(order[k] for k in ('price', 'sl', 'tp')))
         self.assertEqual(order['tp'], self.db.db.execute('select target from legs').fetchone()[0])
 
+    def test_market_fallback_cannot_submit_below_the_signed_tp2_minimum(self):
+        self.enable_market_entry()
+        self.mt.tick.ask, self.mt.tick.bid = 1.311, 1.31099
+        self.s['minimumRewardRisk'] = 2
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([], self.mt.sent)
+        self.assertIn('0.68R is below the 2R minimum', self.db.db.execute('select reason from signals').fetchone()[0])
+
     def test_market_fallback_refreshes_crossed_stop_and_target_distances_for_short(self):
         self.enable_market_entry()
         self.s.update(side='Short', entry=1.27375, zoneMin=1.27350, zoneMax=1.27402,

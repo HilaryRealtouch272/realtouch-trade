@@ -64,7 +64,7 @@ public static class SetupModels
     // punished 15m/1H for no quality-related reason. BACKTEST_MIN_RR, when set, overrides this
     // schedule entirely for one-off backtest experimentation; unset (the live path, always) means
     // this schedule applies exactly as written.
-    private static decimal MinRewardToRisk(Timeframe tf)
+    public static decimal MinRewardToRisk(Timeframe tf)
     {
         if (decimal.TryParse(Environment.GetEnvironmentVariable("BACKTEST_MIN_RR"), out var overrideRr)) return overrideRr;
         return tf switch
