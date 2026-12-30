@@ -15,7 +15,9 @@ public static class MarketHours
 
     public static string? NewEntryBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null) =>
         NewEntriesAllowed(utc)
-            ? TelegramBlockReason(symbol, timeframe, grade, utc, setupModel)
+            ? IntradayBreakoutRetestLedgerOnly(timeframe, setupModel)
+                ? "15m, 1H, and 4H Breakout and Retest is ledger-only"
+                : TelegramBlockReason(symbol, timeframe, grade, utc, setupModel)
             : "New entries pause on Sundays (Lagos time)";
 
     // Spot FX is closed from Friday 22:00 UTC until Sunday 22:00 UTC.
@@ -58,6 +60,10 @@ public static class MarketHours
     public static bool LiquiditySweep15mLedgerOnly(string timeframe, string? setupModel) =>
         string.Equals(timeframe, "15m", StringComparison.OrdinalIgnoreCase) &&
         string.Equals(setupModel, nameof(SetupModelType.LiquiditySweepReversal), StringComparison.OrdinalIgnoreCase);
+
+    public static bool IntradayBreakoutRetestLedgerOnly(string timeframe, string? setupModel) =>
+        string.Equals(setupModel, nameof(SetupModelType.BreakoutAndRetest), StringComparison.OrdinalIgnoreCase) &&
+        TimeframeIntervals.ParseLabel(timeframe) is Timeframe.M15 or Timeframe.H1 or Timeframe.H4;
 
     public static bool GoldSetupLedgerOnly(string symbol, string timeframe, string? setupModel) =>
         string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&

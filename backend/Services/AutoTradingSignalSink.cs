@@ -29,6 +29,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
     {
         if (!signal.Triggered || signal.Grade is not ("A+" or "A" or "B")) return false;
         if (MarketHours.IsGateCfdMarket(signal.Symbol) ||
+            MarketHours.IntradayBreakoutRetestLedgerOnly(signal.AnalysisTimeframe, signal.SetupModel.ToString()) ||
             MarketHours.LiquiditySweep15mLedgerOnly(signal.AnalysisTimeframe, signal.SetupModel.ToString()) ||
             MarketHours.GoldSetupLedgerOnly(signal.Symbol, signal.AnalysisTimeframe, signal.SetupModel.ToString())) return true;
         var timeframe = TimeframeIntervals.ParseLabel(signal.AnalysisTimeframe) ?? Timeframe.H1;
@@ -107,6 +108,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                     {
                         if (MarketHours.IsGateCfdMarket(s.Symbol)) continue;
                         var ledgerEntry = mainEntries.FirstOrDefault(e => e.Status == "Open" && e.BrokerClosedAtUtc is null && e.EntryNotificationId == s.NotificationId &&
+                            !MarketHours.IntradayBreakoutRetestLedgerOnly(e.Timeframe, e.SetupModel) &&
                             !MarketHours.LiquiditySweep15mLedgerOnly(e.Timeframe, e.SetupModel) &&
                             !MarketHours.GoldSetupLedgerOnly(e.Symbol, e.Timeframe, e.SetupModel) &&
                             e.Symbol == s.Symbol && e.Entry == s.Entry && e.Stop == s.Stop &&

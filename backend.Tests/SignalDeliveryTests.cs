@@ -212,12 +212,15 @@ public class SignalDeliveryTests : IDisposable
     }
 
     [Theory]
-    [InlineData(SetupModelType.BreakoutAndRetest, "1H")]
-    [InlineData(SetupModelType.TrendContinuationPullback, "1H")]
-    [InlineData(SetupModelType.LiquiditySweepReversal, "15m")]
-    [InlineData(SetupModelType.LiquiditySweepReversal, "1H")]
-    [InlineData(SetupModelType.LiquiditySweepReversal, "4H")]
-    public async Task PausedGoldSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(SetupModelType model, string timeframe)
+    [InlineData("XAU/USD", SetupModelType.BreakoutAndRetest, "1H")]
+    [InlineData("XAU/USD", SetupModelType.TrendContinuationPullback, "1H")]
+    [InlineData("XAU/USD", SetupModelType.LiquiditySweepReversal, "15m")]
+    [InlineData("XAU/USD", SetupModelType.LiquiditySweepReversal, "1H")]
+    [InlineData("XAU/USD", SetupModelType.LiquiditySweepReversal, "4H")]
+    [InlineData("GBP/USD", SetupModelType.BreakoutAndRetest, "15m")]
+    [InlineData("GBP/USD", SetupModelType.BreakoutAndRetest, "1H")]
+    [InlineData("BTC/USDT", SetupModelType.BreakoutAndRetest, "4H")]
+    public async Task PausedSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(string symbol, SetupModelType model, string timeframe)
     {
         var http = new Http();
         var config = Config();
@@ -231,8 +234,8 @@ public class SignalDeliveryTests : IDisposable
         var alerts = new SignalAlertService(notifier, ledger, env, NullLogger<SignalAlertService>.Instance,
             clock: () => Now, autoTrading: sink);
         var result = Triggered();
-        var signal = result.Signal! with { Symbol = "XAU/USD", SetupModel = model, AnalysisTimeframe = timeframe };
-        result = result with { InstrumentSymbol = signal.Symbol, Signal = signal };
+        var signal = result.Signal! with { Symbol = symbol, SetupModel = model, AnalysisTimeframe = timeframe };
+        result = result with { InstrumentSymbol = symbol, Timeframe = timeframe, Signal = signal };
 
         await alerts.CheckAndNotifyAsync([result]);
         await ledger.RecordAndTrackAsync([result]);
@@ -242,7 +245,7 @@ public class SignalDeliveryTests : IDisposable
         Assert.Equal("Open", entry.Status);
         Assert.Null(entry.EntryNotificationId);
 
-        const string previousAlert = "previous-gold-alert";
+        const string previousAlert = "previous-entry-alert";
         var candidatesPath = Path.Combine(_root, ".cache", "auto-trading-candidates.json");
         Assert.True(sink.CaptureMain(signal, Now, previousAlert));
         Assert.False(File.Exists(candidatesPath));
@@ -345,7 +348,7 @@ public class SignalDeliveryTests : IDisposable
         await ledger.RecordAndTrackAsync(new[] { Triggered("B") });
         Assert.Equal(1, http.Calls);
 
-        await alerts.CheckAndNotifyAsync(new[] { Triggered("A+", SetupModelType.BreakoutAndRetest) });
+        await alerts.CheckAndNotifyAsync(new[] { Triggered("A+", SetupModelType.RangeBoundaryRejection) });
 
         Assert.Equal(1, http.Calls); // no second Telegram call
         Assert.Equal("Open trade", Assert.Single(alerts.GetStatuses()).AlertState);
