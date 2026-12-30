@@ -125,6 +125,42 @@ class TelegramExecutionTests(unittest.TestCase):
         self.worker.cycle(self.root/'spool',NOW)
         self.assertEqual([],self.mt.sent)
 
+    def test_explicit_broker_minimum_010_fills_main_and_vtb_once(self):
+        self.worker.c['allowBrokerMinimum010'] = True
+        self.mt.info.volume_min = .10
+        self.mt.info.volume_step = .10
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([.10], [r['volume'] for r in self.mt.sent])
+        self.assertEqual((self.s['stop'], self.s['targets'][1]),
+                         (self.mt.sent[0]['sl'], self.mt.sent[0]['tp']))
+        self.worker.c['symbols']['BTC/USDT'] = 'BTCUSDm'
+        s = dict(self.s, id='vtb:minimum', flow='vtb', symbol='BTC/USDT', targets=[self.s['targets'][1]])
+        self.publish([s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([.10, .10], [r['volume'] for r in self.mt.sent])
+
+    def test_broker_minimum_010_option_preserves_001_when_supported(self):
+        self.worker.c['allowBrokerMinimum010'] = True
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([.01], [r['volume'] for r in self.mt.sent])
+
+    def test_broker_minimum_above_010_is_not_accepted(self):
+        self.worker.c['allowBrokerMinimum010'] = True
+        self.mt.info.volume_min = .20
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([], self.mt.sent)
+
+    def test_broker_minimum_010_requires_explicit_opt_in(self):
+        self.mt.info.volume_min = .10
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        self.assertEqual([], self.mt.sent)
+
     def test_other_pair_pending_order_does_not_block_this_signal(self):
         self.mt.orders_get=lambda:[NS(symbol='EURUSDm')]
         self.publish([self.s]);self.worker.cycle(self.root/'spool',NOW)
@@ -155,11 +191,54 @@ class TelegramExecutionTests(unittest.TestCase):
         self.mt.order_check=check;self.publish([self.s]);self.worker.cycle(self.root/'spool',NOW)
         self.assertEqual(1,len(self.mt.sent));self.assertEqual(1.3098,self.mt.sent[0]['price'])
 
-    def test_market_policy_cannot_rebase_a_crossed_original_target(self):
+    def test_market_policy_rebases_crossed_tp2_and_keeps_valid_stop(self):
         self.enable_market_entry();self.mt.tick.ask=1.311;self.mt.tick.bid=1.31099
         self.publish([self.s]);self.worker.cycle(self.root/'spool',NOW)
-        self.assertEqual([],self.mt.sent)
-        self.assertIn('crossed',self.db.db.execute('select reason from signals').fetchone()[0])
+        order, = self.mt.sent
+        self.assertEqual((1.311, 1.30878, 1.31252), tuple(order[k] for k in ('price', 'sl', 'tp')))
+        self.assertEqual(order['tp'], self.db.db.execute('select target from legs').fetchone()[0])
+
+    def test_market_fallback_refreshes_crossed_stop_and_target_distances_for_short(self):
+        self.enable_market_entry()
+        self.s.update(side='Short', entry=1.27375, zoneMin=1.27350, zoneMax=1.27402,
+                      stop=1.27441, targets=[1.27310, 1.27309, 1.27170])
+        self.mt.tick.bid, self.mt.tick.ask = 1.27445, 1.27447
+        original = self.mt.order_check
+        def check(request):
+            result = original(request)
+            if request['price'] == 1.27445:
+                self.mt.tick.bid, self.mt.tick.ask = 1.27449, 1.27451
+            return result
+        self.mt.order_check = check
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        order, = self.mt.sent
+        self.assertEqual((1.27449, 1.27515, 1.27383), tuple(order[k] for k in ('price', 'sl', 'tp')))
+
+    def test_market_fallback_retries_only_preflight_invalid_stops_at_full_tp2(self):
+        self.enable_market_entry()
+        self.worker.c.update(mainExitMode='partial_tp1', mainTp1Lots=.01, mainFixedLots=.02)
+        replies = iter([NS(retcode=10016), NS(retcode=0), NS(retcode=0)])
+        self.mt.order_check = lambda _: next(replies)
+        self.publish([self.s])
+        self.worker.cycle(self.root/'spool', NOW)
+        order, = self.mt.sent
+        self.assertEqual((.02, 1.31122), (order['volume'], order['tp']))
+        self.assertIsNone(self.db.db.execute("select value from meta where key like 'main-tp1:%'").fetchone())
+        rows = self.db.db.execute("""SELECT legs.*, signals.payload, meta.value AS fallback_entry
+            FROM legs JOIN signals ON signals.id=legs.signal_id
+            JOIN meta ON meta.key='fallback-entry:' || legs.id""").fetchall()
+        sent = []
+        def send(message):
+            sent.append(message)
+            return dict(ok=True, result=dict(message_id=1, chat=dict(id=-5446001871)))
+        reporter = Reporter(self.root / 'notices.sqlite3', -5446001871, send, NOW.timestamp() - 60)
+        reporter.report(rows)
+        reporter.report(rows)
+        reporter.db.close()
+        alert, = sent
+        self.assertIn('FALLBACK EXECUTION', alert)
+        self.assertIn('Fallback TP2: 1.31122', alert)
 
     def test_market_entry_is_not_enabled_in_legacy_configuration(self):
         self.worker.c.update(mainEntryPolicy='market',entryExecutionPolicy='legacy')

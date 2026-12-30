@@ -32,12 +32,38 @@ class GateWorkerTests(unittest.TestCase):
             {"order_price_round": "0.01", "order_size_min": "1", "order_size_max": "100"},
             {"bids": [{"p": "59.92"}]},
         ]
-        path, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        path, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertFalse(fallback)
         self.assertEqual("/futures/usdt/orders", path)
         self.assertEqual(("SOL_USDT", "-2", "ioc", "59.85"),
                          (body["contract"], body["size"], body["tif"], body["price"]))
         self.assertEqual((Decimal(62), Decimal(58)),
                          (Decimal(body["tpsl_sl_trigger_price"]), Decimal(body["tpsl_tp_trigger_price"])))
+
+    def test_main_perpetual_fallback_uses_current_quote_and_original_tp2_distance(self):
+        self.signal.update(entry="59.705", stop="60.04802", targets=["59.362", "59.30", "52.87"])
+        self.client.request.side_effect = [
+            {"order_price_round": "0.01", "order_size_min": "1", "order_size_max": "100"},
+            {"bids": [{"p": "59.50"}]},
+        ]
+        _, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertTrue(fallback)
+        self.assertEqual(("59.50", "60.04", "59.10"),
+                         (body["price"], body["tpsl_sl_trigger_price"], body["tpsl_tp_trigger_price"]))
+
+    def test_main_cfd_fallback_uses_current_quote_if_original_tp2_already_crossed(self):
+        self.signal.update(symbol="GBP/USD", entry="1.27375", stop="1.27441",
+                           targets=["1.27309248", "1.27309", "1.2717"])
+        self.config["markets"]["GBP/USD"] = self.config["markets"]["XAU/USD"]
+        self.client.request.side_effect = [
+            {"data": {"list": [{"symbol": "GBPUSD", "price_precision": 5,
+                                "min_order_volume": "0.01", "max_order_volume": "10"}]}},
+            {"data": {"status": "open", "bid_price": "1.27241"}},
+        ]
+        _, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
+        self.assertTrue(fallback)
+        self.assertEqual(("1.27241", "1.27441", "1.27175"),
+                         (body["price"], body["price_sl"], body["price_tp"]))
 
     def test_ledger_only_or_unconfirmed_entries_never_reach_order_planning(self):
         for change in (
@@ -60,7 +86,7 @@ class GateWorkerTests(unittest.TestCase):
                                 "min_order_volume": "0.01", "max_order_volume": "10"}]}},
             {"data": {"status": "open", "bid_price": "60.01"}},
         ]
-        path, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        path, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
         self.assertEqual("/tradfi/orders", path)
         self.client.request.assert_any_call("/tradfi/symbols/detail", {"symbols": "XAUUSD"}, private=True)
         self.assertEqual(("XAUUSD", 1, "0.01", "62.00", "58.00"),
@@ -78,7 +104,7 @@ class GateWorkerTests(unittest.TestCase):
                                             "min_order_volume": "0.03", "max_order_volume": "10"}]}},
                         {"data": {"status": "open", "bid_price": "60.01"}},
                     ]
-                    path, body = plan(self.client, self.config, signal, self.now, self.now)
+                    path, body, fallback = plan(self.client, self.config, signal, self.now, self.now)
                     self.assertEqual(("/tradfi/orders", contract, "0.03", "58.00"),
                                      (path, body["symbol"], body["volume"], body["price_tp"]))
             for change in ({"timeframe": "4H"}, {"timeframe": "Daily", "flow": "vtb"}):
@@ -101,7 +127,7 @@ class GateWorkerTests(unittest.TestCase):
              "enable_decimal": True},
             {"bids": [{"p": "59.92"}]},
         ]
-        _, body = plan(self.client, self.config, self.signal, self.now, self.now)
+        _, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
         self.assertEqual("-0.1", body["size"])
 
     def test_explicit_cfd_size_policy_keeps_requested_lots_and_honors_higher_minimum(self):
@@ -115,7 +141,7 @@ class GateWorkerTests(unittest.TestCase):
                                         "min_order_volume": minimum, "max_order_volume": "10"}]}},
                     {"data": {"status": "open", "bid_price": "60.01"}},
                 ]
-                _, body = plan(self.client, self.config, self.signal, self.now, self.now)
+                _, body, fallback = plan(self.client, self.config, self.signal, self.now, self.now)
                 self.assertEqual(expected, body["volume"])
 
 

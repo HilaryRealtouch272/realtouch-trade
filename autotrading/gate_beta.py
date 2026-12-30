@@ -15,7 +15,7 @@ BETA_CHAT = "-5446001871"
 PAGE_SIZE = 100
 
 
-def futures_events(client, since):
+def futures_events(client, since, fallback_orders=None, confirmed=None):
     for page in range(20):
         rows = client.request(FUTURES + "/my_trades", {"limit": PAGE_SIZE, "offset": page * PAGE_SIZE},
                               private=True)
@@ -32,11 +32,51 @@ def futures_events(client, since):
                                        f"{wire(closed)} contracts at {row['price']} | Order {row['order_id']}")
             opened = abs(size) - closed
             if opened:
-                yield key + ":open", (f"GATE FUTURES ENTRY FILL | {row['contract']} | {direction} | "
-                                      f"{wire(opened)} contracts at {row['price']} | Order {row['order_id']}")
+                fallback = (fallback_orders or {}).get((row["contract"], str(row["order_id"])))
+                label = "GATE FUTURES ENTRY FILL"
+                target = ""
+                if fallback:
+                    label += " · FALLBACK EXECUTION"
+                    target = f" | Fallback TP2 {fallback['target']}"
+                    confirmed[fallback["id"]] = int(num(row["create_time"]))
+                yield key + ":open", (f"{label} | {row['contract']} | {direction} | "
+                                      f"{wire(opened)} contracts at {row['price']} | Order {row['order_id']}{target}")
         if len(rows) < PAGE_SIZE or any(num(row["create_time"]) < since for row in rows):
             return
     raise GateError("Gate Futures reporting exceeded the history page limit")
+
+
+def fallback_orders(journal, since):
+    if not journal.is_file():
+        return []
+    with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'fallback_orders'").fetchone():
+            return []
+        return db.execute("""SELECT f.*, a.reference FROM fallback_orders f JOIN attempts a ON a.id = f.id
+            WHERE a.state = 'acknowledged' AND a.submitted_at >= ?""", (since,)).fetchall()
+
+
+def cfd_fallback_events(client, orders, confirmed, now):
+    for order in orders:
+        log_id = order["order_log_id"]
+        if not log_id or not log_id.isascii() or not log_id.isdecimal():
+            continue
+        row = client.request(f"/tradfi/orders/log/{log_id}", private=True)["data"]
+        if (str(row.get("log_id")) != log_id or row.get("symbol") != order["contract"]
+                or int(row.get("state") or 0) not in (3, 4) or num(row.get("price") or 0) <= 0
+                or not row.get("order_id")):
+            continue
+        confirmed[order["id"]] = now
+        yield f"cfd-fallback:{log_id}", (f"GATE CFD FALLBACK EXECUTION | {row['symbol']} | "
+              f"Broker fill at {row['price']} | Fallback TP2 {order['target']} | Order {row['order_id']}")
+
+
+def record_fallback_fills(journal, confirmed):
+    if confirmed:
+        with closing(sqlite3.connect(journal, timeout=15)) as db, db:
+            db.executemany("UPDATE fallback_orders SET confirmed_at = ? WHERE id = ? AND confirmed_at IS NULL",
+                           ((stamp, identity) for identity, stamp in confirmed.items()))
 
 
 def cfd_events(client, since):
@@ -81,6 +121,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", required=True, help="Earliest broker timestamp to report")
     parser.add_argument("--receipts", required=True, type=Path)
+    parser.add_argument("--order-journal", type=Path,
+                        default=Path(__file__).resolve().parent / "gate-state" / "gate-execution.sqlite3")
     args = parser.parse_args()
     try:
         client = GateClient(os.getenv("GATE_API_KEY"), os.getenv("GATE_API_SECRET"))
@@ -106,16 +148,28 @@ def main():
 
         delivered = 0
         failed = []
-        for name, discover in (("Futures", futures_events), ("CFD", cfd_events)):
+        try:
+            orders = fallback_orders(args.order_journal, since)
+        except sqlite3.Error:
+            orders = []
+            failed.append("Fallback journal")
+        futures = {(o["contract"], o["reference"]): o for o in orders if not o["order_log_id"]}
+        confirmed = {}
+        for name, discover in (
+            ("Futures", lambda: futures_events(client, since, futures, confirmed)),
+            ("CFD", lambda: cfd_events(client, since)),
+            ("CFD fallback", lambda: cfd_fallback_events(client, orders, confirmed, now)),
+        ):
             try:
-                events = list(discover(client, since))
+                events = list(discover())
                 events.sort(key=lambda event: "ENTRY FILL" not in event[1])
                 delivered += publish(args.receipts, events, send)
             except (GateError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
                 failed.append(name)
+        record_fallback_fills(args.order_journal, confirmed)
         print(json.dumps({"betaDelivered": delivered, "failedProducts": failed}))
         return int(bool(failed))
-    except (GateError, KeyError, ValueError, OSError) as exc:
+    except (GateError, KeyError, ValueError, OSError, sqlite3.Error) as exc:
         print(f"Gate Beta check stopped ({type(exc).__name__})")
         return 1
 

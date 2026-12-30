@@ -42,6 +42,12 @@ class Reporter:
             old=(r['opened_at'] or 0)<self.cutoff
             title=f'🔄 CURRENT {self.mode_label} POSITION' if old else f'🤖 {self.mode_label} BOT EXECUTION'
             target_label='VTB target' if s['flow']=='vtb' else ('TP2' if self.main_exit_mode=='tp2' else 'TP'+str(int(r['id'].rsplit(':',1)[1])+1))
+            if s['flow']=='main' and s.get('targets'):
+                target_label='TP'+str(min(range(len(s['targets'])),key=lambda i:abs(s['targets'][i]-r['target']))+1)
+            fallback = 'fallback_entry' in r.keys() and r['fallback_entry'] == '1'
+            if fallback:
+                target_label = 'Fallback TP2'
+                title += ' · FALLBACK EXECUTION'
             entry=(f"{title} | {s['flow'].upper()} | {r['symbol']} | {side}\n"
                    f"📦 Volume: {r['volume']:.2f} lot\n📍 Filled entry: {r['entry_price']}\n"
                    f"🛑 Stop-loss: {r['stop']}\n🎯 {target_label}: {r['target']}\n🎫 Ticket: {r['ticket']}")
@@ -59,6 +65,15 @@ class Reporter:
                 self.notice(r['id']+':closed',text)
             elif r['status']=='Uncertain':
                 self.notice(r['id']+':review',f"⚠️ {self.mode_label} BOT TRACKING REVIEW | {r['symbol']}\nTicket: {r['ticket']}\n{r['reason']}\nBroker closure has not been confirmed.")
+
+    def report_tp1(self, rows):
+        for key, payload in rows:
+            event = json.loads(payload)
+            text = (f"💰 {self.mode_label} BOT PARTIAL EXIT | MAIN | {event['symbol']} | TP1\n"
+                    f"Broker confirmed {event['closedLots']:.2f} lot closed at {event['fillPrice']:.8g}.\n"
+                    f"Remaining after TP1: {event['remainingLots']:.2f} lot\n"
+                    f"🎫 Ticket: {event['positionTicket']}")
+            self.notice(key, text)
 
     def report_rejections(self, rows):
         from datetime import datetime
@@ -91,8 +106,11 @@ def main():
         while True:
             try:
                 db=sqlite3.connect('file:'+Path(c['executionDatabase']).as_posix()+'?mode=ro',uri=True);db.row_factory=sqlite3.Row
-                rows=db.execute('select legs.*,signals.payload from legs join signals on signals.id=legs.signal_id where legs.status in (\'Open\',\'Closed\',\'Uncertain\') order by legs.opened_at,legs.id').fetchall()
-                rejected=db.execute("select id,payload,status,reason from signals where status IN ('Rejected','PendingEntry')").fetchall();db.close()
+                rows=db.execute('select legs.*,signals.payload, fallback.value as fallback_entry from legs join signals on signals.id=legs.signal_id left join meta as fallback on fallback.key=\'fallback-entry:\' || legs.id where legs.status in (\'Open\',\'Closed\',\'Uncertain\') order by legs.opened_at,legs.id').fetchall()
+                rejected=db.execute("select id,payload,status,reason from signals where status IN ('Rejected','PendingEntry')").fetchall()
+                tp1=db.execute("select key,value from meta where key glob 'main-tp1-confirmed:*'").fetchall()
+                db.close()
+                reporter.report_tp1(tp1)
                 reporter.report(rows)
                 reporter.report_rejections(rejected)
             except Exception: print('Reporter check failed; execution worker is unaffected.',flush=True)

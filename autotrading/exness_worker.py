@@ -16,6 +16,7 @@ from pathlib import Path
 import sqlite3
 import time
 from signal_feed import FeedError, SignedSignalFeed
+from weekend_policy import monday_requires_requalification, weekend_window
 
 UTC = timezone.utc
 LOG = logging.getLogger("exness-demo")
@@ -148,6 +149,12 @@ class Worker:
         self.allow_real_orders = allow_real_orders
         self.main_entry_policy = config.get("mainEntryPolicy", "drift-and-zone")
         self.telegram_execution = config.get("entryExecutionPolicy", "legacy") == "telegram"
+        if not isinstance(config.get("allowBrokerMinimum010", False), bool):
+            raise Blocked("allowBrokerMinimum010 must be true or false")
+        broker_minimum = config.get("exactBrokerMinimumLots")
+        if broker_minimum is not None and (
+                isinstance(broker_minimum, bool) or broker_minimum not in (.10, .20, .30)):
+            raise Blocked("Unsupported exact broker minimum exception")
         if config.get("entryExecutionPolicy", "legacy") not in ("legacy", "telegram"):
             raise Blocked("Unknown execution policy")
         if self.main_entry_policy not in ("drift-and-zone", "zone", "market"):
@@ -161,9 +168,22 @@ class Worker:
         if config.get("mode") not in ("demo", "live"):
             raise Blocked("Execution mode must be demo or live")
         if config["mode"] == "live":
-            if (config.get("sizingMode") != "fixed" or config.get("fixedLots") != .01
-                    or config.get("mainFixedLots") != .01 or config.get("mainExitMode") != "tp2"):
-                raise Blocked("Live profile requires 0.01 lots and main TP2 without partial exits")
+            if config.get("sizingMode") != "fixed" or not 0 < positive(config.get("fixedLots")) <= .10:
+                raise Blocked("Live profile requires fixed VTB lots no larger than 0.10")
+            if config.get("mainExitMode") in ("tp2", "partial_tp1"):
+                if not 0 < positive(config.get("mainFixedLots")) <= .10:
+                    raise Blocked("Live MAIN lots must be no larger than 0.10")
+                if config["mainExitMode"] == "partial_tp1" and not (
+                        0 < positive(config.get("mainTp1Lots")) < config["mainFixedLots"]):
+                    raise Blocked("MAIN TP1 volume must be smaller than the full position")
+            elif config.get("mainExitMode") == "tp1_tp2":
+                legs = config.get("mainLegLots")
+                if (not isinstance(legs, list) or len(legs) != 2
+                        or any(not 0 < positive(v) <= .10 for v in legs)
+                        or not math.isclose(sum(legs), positive(config.get("mainFixedLots")), abs_tol=1e-9)):
+                    raise Blocked("Live MAIN requires two explicit TP1/TP2 lot sizes matching the total")
+            else:
+                raise Blocked("Live main exit mode must be tp2, tp1_tp2 or partial_tp1")
         limits = [("riskPercent", 0.25), ("maxOpenRiskPercent", 0.5), ("dailyLossPercent", 1)]
         if not self.telegram_execution:
             limits += [("maxEntryDriftR", 0.1), ("maxSpreadR", 0.1)]
@@ -291,15 +311,27 @@ class Worker:
         grid = positive(info.trade_tick_size)
         stop = round(round(s["stop"] / grid) * grid, info.digits)
         targets = [round(round(t / grid) * grid, info.digits) for t in s["targets"]]
-        single_tp2 = s["flow"] == "main" and self.c.get("sizingMode") == "fixed" and self.c.get("mainExitMode") == "tp2"
+        single_tp2 = (s["flow"] == "main" and self.c.get("sizingMode") == "fixed"
+                      and self.c.get("mainExitMode") in ("tp2", "partial_tp1"))
+        partial_target = targets[0] if single_tp2 and self.c.get("mainExitMode") == "partial_tp1" else None
         if single_tp2:
             targets = [targets[1]]
+        elif s["flow"] == "main" and self.c.get("sizingMode") == "fixed" and self.c.get("mainExitMode") == "tp1_tp2":
+            targets = targets[:2]
         # Native stops must be valid against the closing side of the spread too.
         closing_price = tick.bid if long else tick.ask
         distance = max(info.trade_stops_level * info.point, grid)
+        market_main = single_tp2 and self.telegram_execution and self.main_entry_policy == "market"
+        fallback = market_main and not self.main_protection_valid(info, tick, long, stop, targets[0])
+        if fallback:
+            stop, targets[0] = self.main_fallback_protection(s, info, tick)
+            partial_target = None
         if direction * (closing_price - stop) < distance or any(
                 direction * (t - closing_price) < distance for t in targets):
             raise Blocked("Stop or target already crossed / too close for the broker")
+        if partial_target is not None and not (0 < direction * (partial_target - closing_price)
+                                               < direction * (targets[0] - closing_price)):
+            partial_target = None
         if not self.telegram_execution and min(direction * (t - price) for t in targets) / abs(price - stop) < self.c["minimumRewardRisk"]:
             raise Blocked("Insufficient remaining reward/risk")
         positive(a.equity)
@@ -315,15 +347,31 @@ class Worker:
             if self.c.get("mainExitMode") != "tp1_tp2":
                 raise Blocked("Main demo entries paused until the target/partial-exit choice is confirmed")
             total = positive(self.c["mainFixedLots"])
-            volumes = [total / 2, total / 2]
+            volumes = [positive(v) for v in self.c.get("mainLegLots", [total / 2, total / 2])]
+            if len(volumes) != 2 or not math.isclose(sum(volumes), total, abs_tol=1e-9):
+                raise Blocked("MAIN TP1/TP2 lot sizes must match the configured total")
             targets = targets[:2]
         else:
             volumes = [positive(self.c["fixedLots"])] if fixed else [volume_down(budget * w / abs(loss), positive(info.volume_step)) for w in weights]
+        # The exception applies independently to each order.
+        broker_minimum = self.c.get("exactBrokerMinimumLots", .10 if self.c.get("allowBrokerMinimum010") else None)
+        if (fixed and broker_minimum is not None
+                and math.isclose(positive(info.volume_min), broker_minimum, rel_tol=0, abs_tol=1e-9)):
+            volumes = [max(v, broker_minimum) for v in volumes]
+        larger_main_volume = self.larger_main_volume() if partial_target is not None else None
+        if (larger_main_volume is not None
+                and (broker_minimum is None or larger_main_volume <= broker_minimum
+                     or broker_minimum == .10)
+                and (math.isclose(info.volume_min, .10) or math.isclose(info.volume_step, .10))):
+            # The profile's larger MAIN total covers both broker-valid exit slices.
+            volumes[0] = larger_main_volume
         if any(abs(v / info.volume_step - round(v / info.volume_step)) > 1e-7 for v in volumes):
             raise Blocked("Requested fixed lot size is not supported by the broker")
         if any(v < positive(info.volume_min) or v > positive(info.volume_max) for v in volumes):
             raise Blocked(f"Requested lot sizes {volumes} are outside broker minimum/maximum: "
                           f"min={info.volume_min}, max={info.volume_max}, step={info.volume_step}")
+        if partial_target is not None and not self.can_partially_close(volumes[0], self.main_tp1_volume(volumes[0]), info):
+            raise Blocked("Broker volume minimum or step does not allow the configured MAIN TP1 exit")
         planned = sum(volumes) * abs(loss)
         if not fixed and self.risk(positions) + planned > a.equity * self.c["maxOpenRiskPercent"] / 100:
             raise Blocked("Combined account stop risk would exceed the limit")
@@ -343,9 +391,60 @@ class Worker:
             raise Blocked("Insufficient free margin")
         for _, request in requests:
             checked = self.mt.order_check(request)
+            if market_main and not fallback and getattr(checked, "retcode", None) == 10016:
+                request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
+                checked = self.mt.order_check(request)
             if checked is None or checked.retcode != 0:
-                raise Blocked("Broker order preflight rejected a target leg")
+                raise Blocked(self.preflight_reason(checked, request))
         return requests
+
+    @staticmethod
+    def main_protection_valid(info, tick, long, stop, target):
+        closing = tick.bid if long else tick.ask
+        direction = 1 if long else -1
+        distance = max(info.trade_stops_level * info.point, positive(info.trade_tick_size))
+        return min(stop, target) > 0 and min(direction * (closing - stop), direction * (target - closing)) >= distance
+
+    @classmethod
+    def main_fallback_protection(cls, signal, info, tick):
+        long = signal["side"] == "Long"
+        price = tick.ask if long else tick.bid
+        closing = tick.bid if long else tick.ask
+        direction = 1 if long else -1
+        grid = positive(info.trade_tick_size)
+        distance = max(info.trade_stops_level * info.point, grid)
+        stop = round(round(signal["stop"] / grid) * grid, info.digits)
+        if direction * (closing - stop) < distance or stop <= 0:
+            stop = round(round((price + signal["stop"] - signal["entry"]) / grid) * grid, info.digits)
+        target = round(round((price + signal["targets"][1] - signal["entry"]) / grid) * grid, info.digits)
+        if not cls.main_protection_valid(info, tick, long, stop, target):
+            raise Blocked("TP2 or stop distance cannot form a broker-valid fallback at the current quote")
+        return stop, target
+
+    @staticmethod
+    def preflight_reason(check, request):
+        reply = "no MT5 response" if check is None else f"MT5 return code {check.retcode}"
+        return (f"Broker order preflight failed ({reply}): {request['symbol']}, "
+                f"{request['volume']:.8g} lots, entry={request['price']:.12g}, "
+                f"stop={request['sl']:.12g}, target={request['tp']:.12g}")
+
+    @staticmethod
+    def can_partially_close(volume, close_volume, info):
+        step = positive(info.volume_step)
+        minimum = positive(info.volume_min)
+        return all(part > 0 and part + 1e-9 >= minimum
+                   and math.isclose(part / step, round(part / step), rel_tol=0, abs_tol=1e-7)
+                   for part in (close_volume, volume - close_volume))
+
+    def larger_main_volume(self):
+        approved = {"224261755": .02, "482184079": .03}.get(str(self.c.get("expectedLogin")))
+        if (approved is not None and self.c["mode"] == "live"
+                and self.c["mainFixedLots"] == approved and self.c["mainTp1Lots"] == .01):
+            return round(approved * 10, 8)
+        return None
+
+    def main_tp1_volume(self, entry_volume):
+        return .10 if entry_volume == self.larger_main_volume() else self.c["mainTp1Lots"]
 
     def entry_drift_exceeded(self, signal, price):
         if self.telegram_execution:
@@ -390,6 +489,18 @@ class Worker:
                 self.store.leg_status(leg_id, "Cancelled", "Quote drifted before submission")
                 break
             request["price"] = current
+            market_main = (s["flow"] == "main" and self.telegram_execution and self.main_entry_policy == "market"
+                           and self.c.get("sizingMode") == "fixed"
+                           and self.c.get("mainExitMode") in ("tp2", "partial_tp1"))
+            fallback = False
+            if market_main:
+                grid = positive(info.trade_tick_size)
+                original = (round(round(s["stop"] / grid) * grid, info.digits),
+                            round(round(s["targets"][1] / grid) * grid, info.digits))
+                fallback = ((request["sl"], request["tp"]) != original or
+                            not self.main_protection_valid(info, tick, s["side"] == "Long", *original))
+                if fallback:
+                    request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
             positions = self.positions()
             self.daily_guard(a, positions, send_now)
             per_lot = self.mt.order_calc_profit(request["type"], request["symbol"], 1.0, current, request["sl"])
@@ -405,10 +516,39 @@ class Worker:
                 self.store.leg_status(leg_id, "Cancelled", "Updated broker risk exceeds budget")
                 break
             check = self.mt.order_check(request)
+            if market_main and not fallback and getattr(check, "retcode", None) == 10016:
+                fallback = True
+                request["sl"], request["tp"] = self.main_fallback_protection(s, info, tick)
+                check = self.mt.order_check(request)
             if check is None or check.retcode != 0:
-                self.store.leg_status(leg_id, "Cancelled", "Broker preflight changed before submission")
+                self.store.leg_status(leg_id, "Cancelled", self.preflight_reason(check, request))
                 break
-            self.store.leg_status(leg_id, "Prepared")
+            if not fallback and s["flow"] == "main" and self.c.get("mainExitMode") == "partial_tp1":
+                long = s["side"] == "Long"
+                direction = 1 if long else -1
+                closing = tick.bid if long else tick.ask
+                grid = positive(info.trade_tick_size)
+                distance = max(info.trade_stops_level * info.point, grid)
+                if (direction * (closing - request["sl"]) < distance
+                        or direction * (request["tp"] - closing) < distance):
+                    raise Blocked("Broker quote crossed or approached the original stop or TP2 before submission")
+                tp1 = round(round(s["targets"][0] / grid) * grid, info.digits)
+                close_volume = self.main_tp1_volume(request["volume"])
+                if 0 < direction * (tp1 - closing) < direction * (request["tp"] - closing):
+                    if not self.can_partially_close(request["volume"], close_volume, info):
+                        raise Blocked("Broker volume rules changed before the configured MAIN TP1 exit could be applied")
+                    self.store.db.execute("INSERT INTO meta(key,value) VALUES(?,?)",
+                                          ("main-tp1:" + leg_id, json.dumps({"target": tp1,
+                                                                            "entryVolume": request["volume"],
+                                                                            "closeVolume": close_volume})))
+                else:
+                    LOG.info("MAIN entry using broker TP2 only for %s: TP1=%s, TP2=%s, closing quote=%s",
+                             leg_id, tp1, request["tp"], closing)
+            with self.store.db:
+                if fallback:
+                    self.store.db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')",
+                                          ("fallback-entry:" + leg_id,))
+                self.store.leg_status(leg_id, "Prepared", target=request["tp"])
             try:
                 result = self.mt.order_send(request)
             except Exception:
@@ -425,6 +565,11 @@ class Worker:
                                  "" if active else "No legs submitted; broker conditions changed")
 
     def require_active_intent(self, signal, now):
+        if self.c["mode"] == "live":
+            if weekend_window(now, signal["symbol"].upper().endswith("/USDT")):
+                raise Blocked("Real account weekend entry pause")
+            if monday_requires_requalification(now, utc(signal["qualifiedAtUtc"])):
+                raise Blocked("Monday entry requires a fresh strategy qualification")
         if signal.get("entryPolicy") == "telegram":
             if not self.telegram_execution or self.source is None or not self.source.authorizes(signal, now):
                 raise Blocked("No current signed active Telegram instruction; no new entry authorized")
@@ -466,19 +611,108 @@ class Worker:
         # opposite trade before broker history confirms the old position is gone.
         raise ReversalPending("Awaiting broker-confirmed VTB closure")
 
+    def close_request(self, p, info, tick, volume, comment):
+        return {"action": self.mt.TRADE_ACTION_DEAL, "position": p.ticket,
+                "symbol": p.symbol, "volume": volume,
+                "type": self.mt.ORDER_TYPE_SELL if p.type == self.mt.ORDER_TYPE_BUY else self.mt.ORDER_TYPE_BUY,
+                "price": tick.bid if p.type == self.mt.ORDER_TYPE_BUY else tick.ask,
+                "magic": p.magic, "comment": comment,
+                "deviation": int(self.c["deviationPoints"]), "type_time": self.mt.ORDER_TIME_GTC,
+                "type_filling": self.filling(info)}
+
     def close(self, p, now):
         self.submission_permission()
         # Ticket-scoped close: a later poll cannot open a reverse position.
         self.account()
         info, tick = self.quote(p.symbol, now)
-        request = {"action": self.mt.TRADE_ACTION_DEAL, "position": p.ticket,
-                   "symbol": p.symbol, "volume": p.volume,
-                   "type": self.mt.ORDER_TYPE_SELL if p.type == self.mt.ORDER_TYPE_BUY else self.mt.ORDER_TYPE_BUY,
-                   "price": tick.bid if p.type == self.mt.ORDER_TYPE_BUY else tick.ask,
-                   "magic": p.magic, "comment": "RT time/protection exit",
-                   "deviation": int(self.c["deviationPoints"]), "type_time": self.mt.ORDER_TIME_GTC,
-                   "type_filling": self.filling(info)}
-        self.mt.order_send(request)
+        self.mt.order_send(self.close_request(p, info, tick, p.volume, "RT time/protection exit"))
+
+    def close_main_partial_at_tp1(self, row, position, now):
+        marker = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                       ("main-tp1:" + row["id"],)).fetchone()
+        if marker is None:
+            return
+        attempted = "main-tp1-attempted:" + row["id"]
+        if self.store.db.execute("SELECT 1 FROM meta WHERE key=?", (attempted,)).fetchone():
+            return
+        plan = json.loads(marker[0])
+        if not math.isclose(position.volume, plan["entryVolume"], rel_tol=0, abs_tol=1e-9):
+            return  # The full original volume is no longer present.
+        info, tick = self.quote(position.symbol, now)
+        grid = positive(info.trade_tick_size)
+        target = round(round(plan["target"] / grid) * grid, info.digits)
+        reached = tick.bid >= target if position.type == self.mt.ORDER_TYPE_BUY else tick.ask <= target
+        close_volume = plan.get("closeVolume")
+        if close_volume is None or not reached or not self.can_partially_close(position.volume, close_volume, info):
+            return
+        self.submission_permission()
+        account, terminal = self.account()
+        if not terminal.trade_allowed or not account.trade_allowed or not account.trade_expert:
+            return
+        latest = next((p for p in self.positions() if p.ticket == position.ticket
+                       and p.identifier == position.identifier and p.magic == row["magic"]
+                       and p.symbol == row["symbol"]), None)
+        if latest is None or not math.isclose(latest.volume, position.volume, rel_tol=0, abs_tol=1e-9):
+            return
+        request = self.close_request(latest, info, tick, close_volume, "RT MAIN TP1")
+        if info.filling_mode & 1:
+            request["type_filling"] = self.mt.ORDER_FILLING_FOK
+        check = self.mt.order_check(request)
+        if check is None or check.retcode != 0:
+            LOG.warning("MAIN TP1 partial close preflight failed for ticket %s", latest.ticket)
+            return
+        # Never submit a second partial close after an ambiguous result or restart.
+        if not self.store.db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
+                                     (attempted, str(latest.ticket))).rowcount:
+            return
+        try:
+            result = self.mt.order_send(request)
+        except Exception:
+            LOG.exception("MAIN TP1 submission raised for ticket %s", latest.ticket)
+            return
+        if result is None or result.retcode != self.mt.TRADE_RETCODE_DONE:
+            LOG.warning("MAIN TP1 partial close unconfirmed for ticket %s", latest.ticket)
+        if result is not None and getattr(result, "deal", 0):
+            self.store.db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
+                                  ("main-tp1-deal:" + row["id"], str(result.deal)))
+
+    def record_confirmed_main_tp1(self, row, position_id, history=None):
+        try:
+            self.record_main_tp1_from_history(row, position_id, history)
+        except Exception:
+            LOG.exception("MAIN TP1 alert reconciliation failed for %s", row["id"])
+
+    def record_main_tp1_from_history(self, row, position_id, history):
+        leg_id = row["id"]
+        confirmed_key = "main-tp1-confirmed:" + leg_id
+        if self.store.db.execute("SELECT 1 FROM meta WHERE key=?", (confirmed_key,)).fetchone():
+            return
+        attempt = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                        ("main-tp1-attempted:" + leg_id,)).fetchone()
+        if attempt is None:
+            return
+        marker = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                       ("main-tp1:" + leg_id,)).fetchone()
+        if marker is None:
+            return
+        plan = json.loads(marker[0])
+        if plan.get("closeVolume") != .01:
+            return
+        deal_id = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                        ("main-tp1-deal:" + leg_id,)).fetchone()
+        deals = history if history is not None else self.mt.history_deals_get(position=position_id)
+        exits = [deal for deal in (deals or ()) if deal.position_id == position_id
+                 and deal.entry == self.mt.DEAL_ENTRY_OUT and deal.magic == row["magic"]
+                 and deal.symbol == row["symbol"]
+                 and (deal.comment == "RT MAIN TP1" or (deal_id and str(deal.ticket) == deal_id[0]))]
+        closed = sum(deal.volume for deal in exits)
+        if not math.isclose(closed, .01, rel_tol=0, abs_tol=1e-9):
+            return
+        event = {"symbol": row["symbol"], "positionTicket": int(attempt[0]), "closedLots": closed,
+                 "remainingLots": plan["entryVolume"] - closed,
+                 "fillPrice": sum(deal.price * deal.volume for deal in exits) / closed}
+        self.store.db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)",
+                              (confirmed_key, json.dumps(event)))
 
     def reconcile(self, now):
         self.account()
@@ -498,10 +732,16 @@ class Worker:
                 p = matches[0]
                 self.store.leg_status(row["id"], "Open", ticket=p.ticket, volume=p.volume,
                                       position_id=p.identifier, entry_price=p.price_open, stop=p.sl, opened_at=p.time)
+                self.record_confirmed_main_tp1(row, p.identifier)
                 s = json.loads(row["payload"])
                 if p.sl <= 0 or p.tp <= 0 or now >= utc(s["closeByUtc"]):
                     self.close(p, now)
                     self.store.leg_status(row["id"], "Uncertain", "Expiry/protection close requested; awaiting broker confirmation")
+                else:
+                    try:
+                        self.close_main_partial_at_tp1(row, p, now)
+                    except Blocked as exc:
+                        LOG.warning("MAIN TP1 check deferred for ticket %s: %s", p.ticket, exc)
                 continue
             # A position may open and close before the next worker poll.
             s = json.loads(row["payload"])
@@ -522,6 +762,7 @@ class Worker:
             history = self.mt.history_deals_get(position=next(iter(position_ids)))
             if history is None:
                 raise Blocked("Cannot read broker position history")
+            self.record_confirmed_main_tp1(row, next(iter(position_ids)), history)
             entered = sum(d.volume for d in history if d.entry == self.mt.DEAL_ENTRY_IN)
             exited = sum(d.volume for d in history if d.entry in (self.mt.DEAL_ENTRY_OUT, self.mt.DEAL_ENTRY_OUT_BY))
             if entered > 0 and exited >= entered - 1e-8:
@@ -627,6 +868,14 @@ def main():
                          and -30 <= (datetime.now(UTC) - utc(feed["generatedAtUtc"])).total_seconds() <= 1200)
         print(json.dumps({"worker": health, "ready": ready,
                           "entriesEnabled": c.get("entriesEnabled") is True,
+                          "allowBrokerMinimum010": c.get("allowBrokerMinimum010", False),
+                          "exactBrokerMinimumLots": c.get("exactBrokerMinimumLots",
+                                                          .10 if c.get("allowBrokerMinimum010") else None),
+                          "mainLegLots": c.get("mainLegLots"),
+                          "mainFixedLots": c.get("mainFixedLots"),
+                          "mainTp1Lots": c.get("mainTp1Lots"),
+                          "fixedLots": c.get("fixedLots"),
+                          "mainExitMode": c.get("mainExitMode"),
                           "entryExecutionPolicy": c.get("entryExecutionPolicy", "legacy"),
                           "mainEntryPolicy": c.get("mainEntryPolicy", "drift-and-zone"), "feed": feed,
                           "signals": [dict(r) for r in db.execute("SELECT id,status,reason FROM signals")],

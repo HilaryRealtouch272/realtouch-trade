@@ -203,11 +203,103 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(1, len(self.mt.sent))
         self.assertEqual((.01, 90, 120), tuple(self.mt.sent[0][k] for k in ("volume", "sl", "tp")))
 
+    def assert_split_profile(self, lots, vtb):
+        self.c.update(mode='live', sizingMode='fixed', fixedLots=vtb,
+                      mainFixedLots=sum(lots), mainLegLots=lots, mainExitMode='tp1_tp2', entriesEnabled=True)
+        self.mt.a.trade_mode = self.mt.ACCOUNT_TRADE_MODE_REAL
+        w=Worker(self.mt,self.c,self.store,allow_real_orders=True)
+        self.spool(signal('main'));w.cycle(self.root,NOW);w.cycle(self.root,NOW)
+        self.assertEqual(lots,[r['volume'] for r in self.mt.sent])
+        self.assertEqual([110,120],[r['tp'] for r in self.mt.sent])
+        self.assertEqual([90,90],[r['sl'] for r in self.mt.sent])
+        self.c['symbols']['ETH/USDT']='ETHUSDm'
+        v=signal('vtb');v['symbol']='ETH/USDT'
+        self.spool(v);w.cycle(self.root,NOW);w.cycle(self.root,NOW)
+        self.assertEqual(3,len(self.mt.sent))
+        self.assertEqual(vtb,self.mt.sent[-1]['volume'])
+        self.assertEqual(120,self.mt.sent[-1]['tp'])
+
+    def test_live_existing_split_profile_fills_targets_once(self):
+        self.assert_split_profile([.01,.01],.01)
+
+    def test_live_new_split_profile_fills_targets_once(self):
+        self.assert_split_profile([.03,.02],.02)
+
+    def test_split_main_minimum_010_is_per_order_and_margin_is_combined(self):
+        self.c.update(mode='live',sizingMode='fixed',fixedLots=.02,mainFixedLots=.05,
+                      mainLegLots=[.03,.02],mainExitMode='tp1_tp2',allowBrokerMinimum010=True)
+        w=Worker(self.mt,self.c,self.store)
+        self.mt.info.volume_min=.1;self.mt.info.volume_step=.1
+        requests=w.plan(signal('main'),self.mt.a,[],NOW)
+        self.assertEqual([.1,.1],[r['volume'] for _,r in requests])
+        self.assertEqual([110,120],[r['tp'] for _,r in requests])
+        self.assertEqual(.1,w.plan(signal(),self.mt.a,[],NOW)[0][1]['volume'])
+        self.mt.a.margin_free=15
+        with self.assertRaisesRegex(Blocked,'free margin'):w.plan(signal('main'),self.mt.a,[],NOW)
+        self.mt.a.margin_free=10000;self.mt.info.volume_min=.2
+        with self.assertRaises(Blocked):w.plan(signal('main'),self.mt.a,[],NOW)
+
+    def test_live_split_requires_explicit_consistent_leg_sizes(self):
+        self.c.update(mode='live',sizingMode='fixed',fixedLots=.02,mainFixedLots=.05,mainExitMode='tp1_tp2')
+        with self.assertRaises(Blocked):Worker(self.mt,self.c,self.store)
+        self.c['mainLegLots']=[.03,.03]
+        with self.assertRaises(Blocked):Worker(self.mt,self.c,self.store)
+
     def test_tp2_does_not_reject_already_crossed_unselected_tp1(self):
         w = self.live_worker()
         s = signal("main"); s["targets"][0] = 100.005
         requests = w.plan(s, self.mt.a, [], NOW)
         self.assertEqual(120, requests[0][1]["tp"])
+
+    def test_main_enters_with_tp2_only_when_tp1_is_crossed_or_rounds_to_tp2(self):
+        worker = self.live_worker(enabled=True, opted_in=True)
+        worker.c.update(mainExitMode="partial_tp1", mainTp1Lots=.01, mainFixedLots=.02)
+        for index, tp1 in enumerate((100.001, 119.999, 110)):
+            with self.subTest(tp1=tp1):
+                candidate = signal("main", str(index))
+                candidate["targets"][0] = tp1
+                self.spool(candidate)
+                worker.cycle(self.root, NOW)
+                self.assertEqual(index + 1, len(self.mt.sent))
+                request = self.mt.sent[-1]
+                self.assertEqual((.02, 90, 120), tuple(request[k] for k in ("volume", "sl", "tp")))
+                marker = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                               ("main-tp1:" + candidate["id"] + ":0",)).fetchone()
+                self.assertEqual(tp1 == 110, marker is not None)
+                self.mt.ps.clear()
+                self.store.db.execute("UPDATE legs SET status='Closed' WHERE signal_id=?", (candidate["id"],))
+
+    def test_main_tp2_fallback_requires_the_original_tp2_to_be_valid(self):
+        worker = self.live_worker(enabled=True, opted_in=True)
+        worker.c.update(mainExitMode="partial_tp1", mainTp1Lots=.01, mainFixedLots=.02)
+        candidate = signal("main")
+        candidate["targets"][:2] = [100.001, 100.002]
+        self.spool(candidate)
+        worker.cycle(self.root, NOW)
+        self.assertEqual([], self.mt.sent)
+
+    def assert_scaled_main_tp1(self, login, normal_total, larger_total, remainder):
+        worker = self.live_worker(enabled=True, opted_in=True)
+        worker.c.update(mainExitMode="partial_tp1", mainFixedLots=normal_total, mainTp1Lots=.01,
+                        expectedLogin=login, allowBrokerMinimum010=True)
+        self.mt.a.login = login
+        self.mt.info.volume_min = self.mt.info.volume_step = .10
+        candidate = signal("main")
+        self.spool(candidate)
+        worker.cycle(self.root, NOW)
+        self.assertEqual(1, len(self.mt.sent))
+        self.assertEqual(larger_total, self.mt.sent[0]["volume"])
+        row = self.store.db.execute("SELECT value FROM meta WHERE key=?",
+                                    ("main-tp1:" + candidate["id"] + ":0",)).fetchone()
+        tp1_plan = json.loads(row[0])
+        self.assertEqual(.10, tp1_plan["closeVolume"])
+        self.assertAlmostEqual(remainder, tp1_plan["entryVolume"] - tp1_plan["closeVolume"])
+
+    def test_existing_live_profile_scales_main_entry_and_tp1_together(self):
+        self.assert_scaled_main_tp1(224261755, .02, .20, .10)
+
+    def test_other_live_profile_scales_main_entry_and_tp1_together(self):
+        self.assert_scaled_main_tp1(482184079, .03, .30, .20)
 
     def test_live_profile_vtb_single_target_and_no_wti_even_if_mapped(self):
         w = self.live_worker()
@@ -469,7 +561,10 @@ class ExecutionTests(unittest.TestCase):
         self.spool(signal("main"))
         self.w.cycle(self.root, NOW)
         self.assertEqual([], self.mt.sent)
-        self.assertEqual("Rejected", self.store.db.execute("SELECT status FROM signals").fetchone()[0])
+        status, reason = self.store.db.execute("SELECT status, reason FROM signals").fetchone()
+        self.assertEqual("Rejected", status)
+        self.assertIn("MT5 return code 10019", reason)
+        self.assertIn("target=130", reason)
 
     def test_missing_native_stop_triggers_protection_close(self):
         self.spool(signal())

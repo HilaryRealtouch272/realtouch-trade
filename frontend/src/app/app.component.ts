@@ -649,6 +649,11 @@ function trackerProgressNote(e) {
   return ` <span class="tracker-progress-note" title="${hits.join(" and ")} hit before this trade's final outcome">(${hits.join("+")} hit first)</span>`;
 }
 
+function renderFallbackExecution(e) {
+  const venues = ["Exness", "Gate"].filter(venue => e.fallbackExecutionVenues?.includes(venue));
+  return venues.length ? ` <span class="tracker-progress-note">Fallback execution · ${venues.join(", ")}</span>` : "";
+}
+
 async function fetchTrackerEntries() {
   const path = IS_STATIC_DEPLOYMENT ? `signal-log.json?_=${Date.now()}` : `${API_BASE}/api/signal-log`;
   const response = await fetch(path, IS_STATIC_DEPLOYMENT ? { cache: "no-store" } : undefined);
@@ -1218,7 +1223,7 @@ function renderTrackerRows() {
         <td>${e.rewardToRisk.toFixed(1)}R</td>
         <td>${formatInUserTimezone(e.qualifiedAtUtc)}</td>
         <td>${RESOLVED_STATUSES.includes(e.status) && e.closedAtUtc ? formatInUserTimezone(e.closedAtUtc) : "—"}</td>
-        <td class="${trackerStatusClass(e.status, e)}">${trackerStatusLabel(e.status, e)}${trackerProgressNote(e)}</td>
+        <td class="${trackerStatusClass(e.status, e)}">${trackerStatusLabel(e.status, e)}${trackerProgressNote(e)}${renderFallbackExecution(e)}</td>
         ${renderRealizedCell(e)}
         <td>${IS_STATIC_DEPLOYMENT ? "" : `<button type="button" class="icon-button small" data-delete-row="${e.id}" title="Delete this row" aria-label="Delete this row">×</button>`}</td>
       </tr>${trackerExpandedIds.has(e.id) ? renderTrackerDetail(e) : ""}`).join("");

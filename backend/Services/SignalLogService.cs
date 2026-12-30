@@ -97,7 +97,8 @@ public record QualificationLogEntry(
     bool EntryAlertDelivered = false,
     DateTime? EntryAlertValidUntilUtc = null,
     DateTime? BrokerClosedAtUtc = null,
-    string? DataProvider = null
+    string? DataProvider = null,
+    IReadOnlyList<string>? FallbackExecutionVenues = null
 );
 
 // A permanent ledger of every real qualification (grade B or better) the

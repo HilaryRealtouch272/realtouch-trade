@@ -38,6 +38,23 @@ def confirmed_signal_closes(rows, positions_open, orders_open, since):
     return candidates, active
 
 
+def fallback_fills(rows, venue):
+    return [dict(signalId=identity.removeprefix("main:"), symbol=symbol, venue=venue,
+                 filledAtUtc=datetime.fromtimestamp(stamp, timezone.utc).isoformat())
+            for identity, symbol, stamp in rows]
+
+
+def gate_fallback_fills(since, journal=Path(r"C:\RealtouchGate\gate-state\gate-execution.sqlite3")):
+    if not journal.is_file():
+        return []
+    with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='fallback_orders'").fetchone():
+            return []
+        return fallback_fills(db.execute("""SELECT a.id, a.symbol, f.confirmed_at
+            FROM fallback_orders f JOIN attempts a ON a.id=f.id
+            WHERE f.confirmed_at >= ? AND a.id LIKE 'main:%'""", (since.timestamp(),)), "Gate")
+
+
 def deliver_manual_alerts(settings_path, login, manual_exits, positions_open, by_position, latest):
     settings = json.loads(read_json(settings_path))
     if str(settings["chatId"]) != "-5446001871" or settings.get("accountLabel") != f"REAL {login}":
@@ -101,6 +118,11 @@ def report_account(root, login, since):
             FROM legs JOIN signals ON signals.id = legs.signal_id
             WHERE legs.signal_id LIKE 'main:%'""").fetchall()
         pending = {row[0] for row in db.execute("SELECT id FROM signals WHERE status IN ('Pending','PendingEntry','PendingReversal')")}
+        fallbacks = fallback_fills(db.execute("""SELECT legs.signal_id, json_extract(signals.payload, '$.symbol'), legs.opened_at
+            FROM legs JOIN signals ON signals.id=legs.signal_id
+            JOIN meta ON meta.key='fallback-entry:' || legs.id AND meta.value='1'
+            WHERE legs.signal_id LIKE 'main:%' AND legs.ticket IS NOT NULL
+              AND legs.entry_price > 0 AND legs.opened_at >= ?""", (since.timestamp(),)), "Exness")
     confirmed, active_signals = confirmed_signal_closes(
         signal_legs, positions_open, {order.magic for order in orders}, since)
     active_signals.update(pending)
@@ -135,7 +157,7 @@ def report_account(root, login, since):
             code / "telegram.private.json", login, manual_exits, positions_open, by_position, latest)
     except Exception as error:
         summary["telegramError"] = type(error).__name__
-    return summary, candidates, busy, confirmed, active_signals
+    return summary, candidates, busy, confirmed, active_signals, fallbacks
 
 
 def main():
@@ -151,14 +173,16 @@ def main():
     busy_markets = set()
     confirmed = {}
     active_signals = set()
+    fallbacks = []
     for root, login in ((Path(r"C:\RealtouchManual"), 224261755),
                         (Path(r"C:\RealtouchReal482184079"), 482184079)):
         try:
-            summary, closes, busy, signal_closes, active = report_account(root, login, since)
+            summary, closes, busy, signal_closes, active, account_fallbacks = report_account(root, login, since)
             print(json.dumps(summary), flush=True)
             verified_accounts.append(login)
             busy_markets.update(busy)
             active_signals.update(active)
+            fallbacks.extend(account_fallbacks)
             for identity, close in closes.items():
                 if identity not in candidates or close["closedAtUtc"] > candidates[identity]["closedAtUtc"]:
                     candidates[identity] = close
@@ -170,6 +194,10 @@ def main():
             print(json.dumps({"login": login, "error": type(error).__name__}), flush=True)
     if not failed:
         import boto3
+        try:
+            fallbacks.extend(gate_fallback_fills(since))
+        except sqlite3.Error:
+            print("Gate fallback journal unavailable; publishing the existing Exness reconciliation.", flush=True)
         main_closed = {}
         for identity, close in confirmed.items():
             if identity in active_signals:
@@ -178,7 +206,8 @@ def main():
         closed = {key: event for key, event in candidates.items() if event["symbol"] not in busy_markets}
         boto3.client("s3", region_name="us-east-1").put_object(
             Bucket="realtouch-demo-bootstrap-271251458596", Key="market-data/vtb-broker-closes.json",
-            Body=json.dumps(dict(version=1, verifiedAccounts=verified_accounts, closed=closed, mainClosed=main_closed)).encode(),
+            Body=json.dumps(dict(version=1, verifiedAccounts=verified_accounts, closed=closed, mainClosed=main_closed,
+                                 fallbackFills=fallbacks)).encode(),
             ContentType="application/json")
         print(json.dumps(dict(vtbBrokerCloses=len(closed), mainBrokerCloses=len(main_closed))), flush=True)
     raise SystemExit(int(failed))

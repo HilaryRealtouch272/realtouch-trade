@@ -37,11 +37,17 @@ class BrokerLedgerReconciliationTests(unittest.TestCase):
         rows = [main_row, dict(main_row, EntryNotificationId="newer", Status="Open"),
                 dict(main_row, EntryNotificationId="already-finished", Status="Tp3Hit", RealizedR=3),
                 dict(main_row, EntryNotificationId="wrong-market", Symbol="GBP/USD"),
-                dict(main_row, EntryNotificationId="premature", QualifiedAtUtc="2025-01-01T03:00:00Z")]
+                dict(main_row, EntryNotificationId="premature", QualifiedAtUtc="2025-01-01T03:00:00Z"),
+                dict(main_row, Id="gate-ledger-id", EntryNotificationId="gate-alert")]
         report = {"version": 1, "verifiedAccounts": [224261755, 482184079],
                   "closed": {"vtb-row": {"symbol": "ETH/USDT", "closedAtUtc": closed}},
                   "mainClosed": {key: {"symbol": "XAU/USD", "closedAtUtc": closed}
-                                 for key in ("matched", "already-finished", "wrong-market", "premature")}}
+                                 for key in ("matched", "already-finished", "wrong-market", "premature")},
+                  "fallbackFills": [
+                      {"signalId": "matched", "symbol": "XAU/USD", "venue": "Exness", "filledAtUtc": closed},
+                      {"signalId": "gate-ledger-id", "symbol": "XAU/USD", "venue": "Gate", "filledAtUtc": closed},
+                      {"signalId": "newer", "symbol": "GBP/USD", "venue": "Exness", "filledAtUtc": closed},
+                  ]}
         script = Path(__file__).resolve().parents[1] / ".github/scripts/reconcile-vtb-broker-closes.py"
         with tempfile.TemporaryDirectory() as directory:
             snapshot, main, vtb = (Path(directory) / name for name in ("snapshot.json", "main.json", "vtb.json"))
@@ -52,12 +58,14 @@ class BrokerLedgerReconciliationTests(unittest.TestCase):
             command = [sys.executable, str(script), str(snapshot), str(vtb), "--main-ledger", str(main)]
             subprocess.run(command, check=True, capture_output=True)
             result = json.loads(main.read_text(encoding="utf-8"))
-            self.assertEqual(dict(main_row, BrokerClosedAtUtc=closed), result[0])
+            self.assertEqual(dict(main_row, BrokerClosedAtUtc=closed, FallbackExecutionVenues=["Exness"]), result[0])
             self.assertEqual(dict(rows[2], BrokerClosedAtUtc=closed), result[2])
-            self.assertEqual([rows[1], *rows[3:]], [result[1], *result[3:]])
+            self.assertEqual([rows[1], *rows[3:5]], [result[1], *result[3:5]])
+            self.assertEqual(dict(rows[5], FallbackExecutionVenues=["Gate"]), result[5])
             self.assertEqual("BrokerClosed", json.loads(vtb.read_text(encoding="utf-8"))[0]["ExitReason"])
             retry = subprocess.run(command, check=True, capture_output=True, text=True)
             self.assertIn("0 VTB, 0 MAIN", retry.stdout)
+            self.assertEqual(result, json.loads(main.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

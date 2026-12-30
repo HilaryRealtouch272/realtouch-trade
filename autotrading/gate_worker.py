@@ -131,6 +131,20 @@ def check_price(quote, entry, stop, target, is_long, drift_bps):
         raise GateError("Gate quote has reached the stop or target")
 
 
+def main_fallback_protection(quote, entry, stop, target, is_long, tick):
+    direction = 1 if is_long else -1
+    if direction * (quote - stop) < tick:
+        stop = quote + (stop - entry)
+    target = quote + (target - entry)
+    stop_rounding = ROUND_CEILING if is_long else ROUND_FLOOR
+    target_rounding = ROUND_FLOOR if is_long else ROUND_CEILING
+    stop = (stop / tick).to_integral_value(rounding=stop_rounding) * tick
+    target = (target / tick).to_integral_value(rounding=target_rounding) * tick
+    if min(stop, target, quote) <= 0 or not (stop < quote < target if is_long else target < quote < stop):
+        raise GateError("TP2 or stop distance cannot form a protected Gate fallback")
+    return stop, target
+
+
 def plan(client, config, signal, now, start):
     entry, stop, target, is_long = validate_intent(signal, now, start)
     symbol = signal["symbol"]
@@ -139,9 +153,11 @@ def plan(client, config, signal, now, start):
     minimum_fallback = settings.get("sizePolicy") == "minimum_or_fixed"
     size = num(settings["size"]) * (1 if minimum_fallback else multiplier)
     drift_bps = num(config["maxEntryDriftBps"])
+    main = signal["flow"] == "main"
     if size <= 0 or not 0 < multiplier <= 1 or not 0 < drift_bps <= 100:
         raise GateError("Invalid size, risk multiplier or entry drift")
     contract = MARKETS[symbol]
+    fallback = False
     if symbol.endswith("/USDT"):
         meta = client.request(FUTURES + "/contracts/" + contract)
         if meta.get("in_delisting"):
@@ -151,13 +167,21 @@ def plan(client, config, signal, now, start):
             raise GateError("Invalid Gate price tick")
         book = client.request(FUTURES + "/order_book", {"contract": contract, "limit": 1})
         quote = num(book["asks" if is_long else "bids"][0]["p"])
-        check_price(quote, entry, stop, target, is_long, drift_bps)
+        original_stop, original_target = stop, target
+        if not main:
+            check_price(quote, entry, stop, target, is_long, drift_bps)
         limit = entry * (1 + drift_bps / 10000 if is_long else 1 - drift_bps / 10000)
         rounding = ROUND_FLOOR if is_long else ROUND_CEILING
         limit = (limit / tick).to_integral_value(rounding=rounding) * tick
         stop = (stop / tick).to_integral_value(rounding=ROUND_CEILING if is_long else ROUND_FLOOR) * tick
         target = (target / tick).to_integral_value(rounding=rounding) * tick
-        if not (stop < quote <= limit < target if is_long else target < limit <= quote < stop):
+        protected = stop < quote <= limit < target if is_long else target < limit <= quote < stop
+        if main and (not protected or abs(quote - entry) * 10000 > entry * drift_bps):
+            fallback = True
+            stop, target = main_fallback_protection(quote, entry, original_stop, original_target, is_long, tick)
+            # Keep the fallback marketable at the observed quote with no worse-price allowance.
+            limit = quote
+        elif not protected:
             raise GateError("Rounded Gate prices cannot form a protected IOC order")
         minimum = num(meta["order_size_min"])
         if minimum <= 0:
@@ -173,7 +197,7 @@ def plan(client, config, signal, now, start):
         client_id = "t-" + hashlib.sha256(signal["id"].encode()).hexdigest()[:24]
         return FUTURES + "/orders", {"contract": contract, "size": wire(size if is_long else -size),
                                      "price": wire(limit), "tif": "ioc", "text": client_id,
-                                     "tpsl_sl_trigger_price": wire(stop), "tpsl_tp_trigger_price": wire(target)}
+                                     "tpsl_sl_trigger_price": wire(stop), "tpsl_tp_trigger_price": wire(target)}, fallback
 
     contract += config["cfdSymbolSuffix"]
     details = client.request("/tradfi/symbols/detail", {"symbols": contract}, private=True)["data"]["list"]
@@ -182,7 +206,7 @@ def plan(client, config, signal, now, start):
     if ticker["status"] != "open":
         raise GateError("Gate CFD is closed")
     quote = num(ticker["ask_price" if is_long else "bid_price"])
-    check_price(quote, entry, stop, target, is_long, drift_bps)
+    original_stop, original_target = stop, target
     size_step = num(settings["sizeStep"])
     if size_step <= 0:
         raise GateError("Invalid CFD size step")
@@ -197,10 +221,16 @@ def plan(client, config, signal, now, start):
     tick = Decimal(1).scaleb(-int(meta["price_precision"]))
     stop = stop.quantize(tick, rounding=ROUND_CEILING if is_long else ROUND_FLOOR)
     target = target.quantize(tick, rounding=ROUND_FLOOR if is_long else ROUND_CEILING)
-    check_price(quote, entry, stop, target, is_long, drift_bps)
+    try:
+        check_price(quote, entry, stop, target, is_long, drift_bps)
+    except GateError:
+        if not main:
+            raise
+        fallback = True
+        stop, target = main_fallback_protection(quote, entry, original_stop, original_target, is_long, tick)
     return "/tradfi/orders", {"symbol": contract, "side": 2 if is_long else 1,
                               "price_type": "market", "price": wire(quote), "volume": wire(size),
-                              "price_tp": wire(target), "price_sl": wire(stop)}
+                              "price_tp": wire(target), "price_sl": wire(stop)}, fallback
 
 
 def check_symbol_available(client, path, body):
@@ -236,6 +266,9 @@ def scan(client, config, directory, execute):
         journal.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, symbol TEXT NOT NULL, state TEXT NOT NULL, reference TEXT,
             submitted_at INTEGER NOT NULL)""")
+        journal.execute("""CREATE TABLE IF NOT EXISTS fallback_orders(
+            id TEXT PRIMARY KEY, contract TEXT NOT NULL, target TEXT NOT NULL,
+            order_log_id TEXT, confirmed_at INTEGER)""")
         for signal in snapshot["gateSignals"]:
             identity, symbol = signal["id"], signal["symbol"]
             if symbol not in config["markets"]:
@@ -246,7 +279,7 @@ def scan(client, config, directory, execute):
                                (identity, symbol, settle_before)).fetchone():
                 continue
             try:
-                path, body = plan(client, config, signal, datetime.now(timezone.utc), start)
+                path, body, fallback = plan(client, config, signal, datetime.now(timezone.utc), start)
                 if not execute:
                     print(json.dumps({"id": identity, "venue": path, "preview": body}))
                     continue
@@ -262,6 +295,11 @@ def scan(client, config, directory, execute):
                     SELECT ?, ?, 'submitting', NULL, ? WHERE NOT EXISTS
                     (SELECT 1 FROM attempts WHERE symbol = ? AND (state != 'acknowledged' OR submitted_at > ?))""",
                     (identity, symbol, int(time.time()), symbol, settle_before)).rowcount
+                if reserved and fallback:
+                    contract = body.get("contract") or body["symbol"]
+                    target = body.get("tpsl_tp_trigger_price") or body["price_tp"]
+                    journal.execute("INSERT INTO fallback_orders(id, contract, target) VALUES (?, ?, ?)",
+                                    (identity, contract, target))
             if not reserved:
                 continue
             result = client.request(path, body=body, private=True)
@@ -272,6 +310,11 @@ def scan(client, config, directory, execute):
             with journal:
                 journal.execute("UPDATE attempts SET state = 'acknowledged', reference = ? WHERE id = ?",
                                 (str(reference), identity))
+                if fallback and path != FUTURES + "/orders":
+                    log_id = reply.get("log_id") or reply.get("id")
+                    if log_id:
+                        journal.execute("UPDATE fallback_orders SET order_log_id = ? WHERE id = ?",
+                                        (str(log_id), identity))
             print(json.dumps({"id": identity, "gateReference": str(reference), "state": "acknowledged"}))
 
 
