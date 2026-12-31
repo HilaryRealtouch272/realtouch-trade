@@ -1,4 +1,5 @@
 export const kinds = ['pending', 'triggered', 'take-profit', 'stop-loss', 'expired'];
+export const timeframes = ['15m', '1H', '4H', 'Daily', 'Weekly'];
 
 function plannedLevels(row) {
   return [
@@ -28,7 +29,7 @@ export function signalEvents(snapshot, ledger) {
       title: [row.symbol, timeframe, label].join(' · '),
       body: bodyParts.filter(value => value != null && value !== '').join(' · '),
       details: {strategy: strategyName, direction: row.direction, at, levels, eventPrice: detail},
-      symbol: row.symbol, strategy
+      symbol: row.symbol, timeframe, strategy
     });
   };
   for (const {success, signal} of snapshot.results) {
@@ -57,7 +58,8 @@ export function signalEvents(snapshot, ledger) {
 export function matches(event, prefs) {
   return prefs.kinds.includes(event.kind) &&
     (!prefs.symbols.length || prefs.symbols.includes(event.symbol)) &&
-    (!prefs.strategies.length || prefs.strategies.includes(event.strategy));
+    (!prefs.strategies.length || prefs.strategies.includes(event.strategy)) &&
+    (!prefs.timeframes?.length || prefs.timeframes.includes(event.timeframe));
 }
 
 export function validSubscription(subscription) {

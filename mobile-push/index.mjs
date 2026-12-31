@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {DynamoDBClient} from '@aws-sdk/client-dynamodb';
 import {DynamoDBDocumentClient, DeleteCommand, PutCommand, QueryCommand} from '@aws-sdk/lib-dynamodb';
 import webPush from 'web-push';
-import {kinds, matches, signalEvents, validSubscription} from './events.mjs';
+import {kinds, matches, signalEvents, timeframes, validSubscription} from './events.mjs';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const {TABLE, SITE, PUBLIC_KEY, PRIVATE_KEY, SCHEDULE_ARN} = process.env;
@@ -21,7 +21,9 @@ function validPreferences(prefs) {
     Array.isArray(prefs.symbols) && prefs.symbols.length <= 50 &&
     prefs.symbols.every(value => typeof value === 'string' && /^[A-Z0-9/._-]{1,24}$/.test(value)) &&
     Array.isArray(prefs.strategies) && prefs.strategies.length <= 20 &&
-    prefs.strategies.every(value => typeof value === 'string' && /^[A-Za-z]{1,40}$/.test(value));
+    prefs.strategies.every(value => typeof value === 'string' && /^[A-Za-z]{1,40}$/.test(value)) &&
+    (prefs.timeframes === undefined || (Array.isArray(prefs.timeframes) &&
+      prefs.timeframes.length <= timeframes.length && prefs.timeframes.every(value => timeframes.includes(value))));
 }
 
 async function api(event) {
@@ -52,11 +54,12 @@ async function api(event) {
     }));
     return response(200, {enabled: false});
   }
-  if (!validPreferences(input.prefs)) return response(400, {error: 'Select at least one event'});
+  if (!validPreferences(input.prefs)) return response(400, {error: 'Invalid notification preferences'});
+  const {kinds, symbols, strategies, timeframes = []} = input.prefs;
   await db.send(new PutCommand({
     TableName: TABLE,
     Item: {...key, subscription: {endpoint: subscription.endpoint, keys: subscription.keys},
-      owner, prefs: {kinds: input.prefs.kinds, symbols: input.prefs.symbols, strategies: input.prefs.strategies},
+      owner, prefs: {kinds, symbols, strategies, timeframes},
       enabledAt: Date.now()},
     ConditionExpression: 'attribute_not_exists(sk) OR #owner = :owner',
     ExpressionAttributeNames: {'#owner': 'owner'},

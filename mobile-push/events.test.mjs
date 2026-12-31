@@ -52,3 +52,17 @@ test('Pending alert labels the planned entry, stop and every available target', 
     {label: 'TP1', value: 1500}, {label: 'TP2', value: 1400}, {label: 'TP3', value: 1300}
   ]);
 });
+
+test('timeframe filtering applies to Pending and tracked milestones and preserves old subscriptions', () => {
+  const snapshot = {generatedAtUtc: time, results: [{
+    success: true, signal: {...pending, analysisTimeframe: '4H'}
+  }]};
+  const events = signalEvents(snapshot, [row]);
+  const prefs = {kinds: ['pending', 'triggered', 'take-profit'], symbols: ['ETH/USDT'], strategies: []};
+  assert.equal(events.filter(event => matches(event, prefs)).length, 4);
+  assert.equal(events.filter(event => matches(event, {...prefs, timeframes: []})).length, 4);
+  assert.deepEqual(events.filter(event => matches(event, {...prefs, timeframes: ['4H']}))
+    .map(event => event.kind), ['pending']);
+  assert.deepEqual(events.filter(event => matches(event, {...prefs, timeframes: ['Weekly']}))
+    .map(event => event.kind), ['triggered', 'take-profit', 'take-profit']);
+});

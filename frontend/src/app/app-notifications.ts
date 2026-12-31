@@ -2,8 +2,11 @@ const preferenceKey = 'rst_mobile_notification_prefs';
 const strategies = [
   'RangeBoundaryRejection', 'TrendContinuationPullback', 'BreakoutAndRetest', 'LiquiditySweepReversal'
 ];
-type Preferences = {kinds: string[]; symbols: string[]; strategies: string[]};
-const defaults: Preferences = {kinds: ['triggered', 'take-profit', 'stop-loss', 'expired'], symbols: [], strategies: []};
+const timeframes = ['15m', '1H', '4H', 'Daily', 'Weekly'];
+type Preferences = {kinds: string[]; symbols: string[]; strategies: string[]; timeframes: string[]};
+const defaults: Preferences = {
+  kinds: ['triggered', 'take-profit', 'stop-loss', 'expired'], symbols: [], strategies: [], timeframes: []
+};
 
 export function bindAppNotifications(symbols: string[]): void {
   const open = document.querySelector<HTMLButtonElement>('#appNotifications');
@@ -13,8 +16,8 @@ export function bindAppNotifications(symbols: string[]): void {
   const status = document.getElementById('notificationStatus');
   if (!open || !dialog || !save || !disable || !status) return;
   const base = document.baseURI;
-  const inputNames = ['kinds', 'symbols', 'strategies'] as const;
-  const names = {kinds: 'kind', symbols: 'symbol', strategies: 'strategy'};
+  const inputNames = ['kinds', 'symbols', 'strategies', 'timeframes'] as const;
+  const names = {kinds: 'kind', symbols: 'symbol', strategies: 'strategy', timeframes: 'timeframe'};
   let api: URL;
   let key: Uint8Array;
   let registration: ServiceWorkerRegistration;
@@ -34,12 +37,19 @@ export function bindAppNotifications(symbols: string[]): void {
     }
   }
   fill('notificationPairs', 'symbol', symbols, symbol => symbol);
+  fill('notificationTimeframes', 'timeframe', timeframes, timeframe => timeframe);
   fill('notificationStrategies', 'strategy', strategies, value => value.replace(/([a-z])([A-Z])/g, '$1 $2'));
 
   let prefs = defaults;
   try {
-    const existing = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null') as Preferences | null;
-    if (existing && inputNames.every(name => Array.isArray(existing[name]))) prefs = existing;
+    const existing = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null') as Partial<Preferences> | null;
+    if (existing) {
+      prefs = {...defaults};
+      for (const name of inputNames) {
+        const values = existing[name];
+        if (Array.isArray(values)) prefs[name] = values;
+      }
+    }
   } catch { /* Storage is optional. */ }
   for (const name of inputNames) {
     dialog.querySelectorAll<HTMLInputElement>(`input[name="${names[name]}"]`).forEach(input => {
@@ -95,7 +105,10 @@ export function bindAppNotifications(symbols: string[]): void {
   });
 
   save.addEventListener('click', async () => {
-    const next = {kinds: selected('kind'), symbols: selected('symbol'), strategies: selected('strategy')};
+    const next: Preferences = {
+      kinds: selected('kind'), symbols: selected('symbol'),
+      strategies: selected('strategy'), timeframes: selected('timeframe')
+    };
     if (!next.kinds.length) {
       status.textContent = 'Choose at least one event, or turn notifications off.';
       return;
