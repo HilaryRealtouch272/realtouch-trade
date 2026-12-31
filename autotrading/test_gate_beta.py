@@ -19,6 +19,41 @@ class GateBetaTests(unittest.TestCase):
         self.assertEqual("futures:SOL_USDT:2:close", event[0])
         self.assertIn("EXIT FILL", event[1])
         self.assertIn("0.1 contracts at 61", event[1])
+        self.assertIn("Exit reason unconfirmed", event[1])
+
+    def test_futures_exit_matches_gate_order_and_fill_before_labeling_it(self):
+        for size, side, rule, label, amount in [
+            ("-1.4", "long", 2, "Stop Loss", "-0.714"),
+            ("-1.4", "long", 1, "Take Profit", "0.714"),
+            ("1.4", "short", 2, "Take Profit", "0.714"),
+            ("1.4", "short", 1, "Stop Loss", "-0.714"),
+        ]:
+            with self.subTest(side=side, rule=rule):
+                client = Mock()
+                client.request.side_effect = [
+                    [{"create_time": 101, "size": size, "close_size": size, "contract": "SOL_USDT",
+                      "price": "60.35", "id": "2", "order_id": "20"}],
+                    [{"trade_id": 20, "finish_as": "succeeded", "initial": {"contract": "SOL_USDT"},
+                      "order_type": f"close-{side}-order",
+                      "trigger": {"strategy_type": 0, "rule": rule, "price": "60.36"}}],
+                    [{"contract": "SOL_USDT", "type": "pnl", "trade_id": 9, "change": "99"},
+                     {"contract": "SOL_USDT", "type": "pnl", "trade_id": 2, "change": amount}],
+                ]
+                event, = list(futures_events(client, 100))
+                self.assertIn(f"{label} (trigger 60.36)", event[1])
+                self.assertIn("1.4 contracts at 60.35", event[1])
+                self.assertIn(f"Realized P/L {amount} USDT before fees", event[1])
+
+    def test_existing_futures_exit_receipt_skips_enrichment_and_preserves_an_open_fill(self):
+        client = Mock()
+        client.request.return_value = [
+            {"create_time": 101, "size": "-2", "close_size": "-1.4", "contract": "SOL_USDT",
+             "price": "60.35", "id": 2, "order_id": 20}
+        ]
+        event, = list(futures_events(client, 100, reported_exits={"futures:SOL_USDT:2:close"}))
+        self.assertEqual("futures:SOL_USDT:2:open", event[0])
+        self.assertIn("0.6 contracts at 60.35", event[1])
+        self.assertEqual(1, client.request.call_count)
 
     def test_cfd_uses_confirmed_position_and_close_history(self):
         client = Mock()

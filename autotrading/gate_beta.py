@@ -15,7 +15,57 @@ BETA_CHAT = "-5446001871"
 PAGE_SIZE = 100
 
 
-def futures_events(client, since, fallback_orders=None, confirmed=None):
+def futures_exit_details(client, row, size, triggers):
+    contract = row["contract"]
+    side = "long" if size < 0 else "short"
+    outcome = "Exit reason unconfirmed"
+    source = row.get("text") or ""
+    if source in ("liquidation", "pm_liquidate", "comb_margin_liquidate", "scm_liquidate") or source.startswith(("liq-", "hedge-liq-")):
+        outcome = "Liquidation"
+    elif source == "auto_deleveraging":
+        outcome = "Auto-deleveraging"
+    else:
+        try:
+            if contract not in triggers:
+                triggers[contract] = client.request(FUTURES + "/price_orders",
+                    {"status": "finished", "contract": contract, "limit": PAGE_SIZE}, private=True)
+            for order in triggers[contract]:
+                if (order.get("finish_as") != "succeeded" or str(order.get("trade_id")) != str(row["order_id"])
+                        or order.get("initial", {}).get("contract") != contract
+                        or order.get("order_type") not in {f"close-{side}-order",
+                            f"close-{side}-position", f"plan-close-{side}-position"}):
+                    continue
+                trigger = order.get("trigger", {})
+                rule = str(trigger.get("rule"))
+                if str(trigger.get("strategy_type")) == "0" and rule in ("1", "2"):
+                    take_profit = (side == "long") == (rule == "1")
+                    outcome = "Take Profit" if take_profit else "Stop Loss"
+                    if trigger.get("price"):
+                        outcome += f" (trigger {trigger['price']})"
+                break
+        except (GateError, OSError, AttributeError, TypeError, ValueError):
+            pass  # The confirmed fill remains reportable if trigger metadata is unavailable.
+
+    pnl = "Realized P/L unavailable"
+    try:
+        at = int(num(row["create_time"]))
+        entries = client.request(FUTURES + "/account_book",
+            {"contract": contract, "type": "pnl", "from": at - 30, "to": at + 30, "limit": PAGE_SIZE},
+            private=True)
+        amounts = [num(entry["change"]) for entry in entries
+            if entry.get("contract") == contract and entry.get("type") == "pnl"
+            and str(entry.get("trade_id")) == str(row["id"])]
+        if amounts:
+            realized = sum(amounts)
+            result = "Profit" if realized > 0 else "Loss" if realized < 0 else "Flat"
+            pnl = f"{result} | Realized P/L {wire(realized)} USDT before fees"
+    except (GateError, OSError, ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return outcome, pnl
+
+
+def futures_events(client, since, fallback_orders=None, confirmed=None, reported_exits=()):
+    triggers = {}
     for page in range(20):
         rows = client.request(FUTURES + "/my_trades", {"limit": PAGE_SIZE, "offset": page * PAGE_SIZE},
                               private=True)
@@ -27,9 +77,10 @@ def futures_events(client, since, fallback_orders=None, confirmed=None):
                 continue
             direction = "BUY" if size > 0 else "SELL"
             key = f"futures:{row['contract']}:{row['id']}"
-            if closed:
-                yield key + ":close", (f"GATE FUTURES EXIT FILL | {row['contract']} | "
-                                       f"{wire(closed)} contracts at {row['price']} | Order {row['order_id']}")
+            if closed and key + ":close" not in reported_exits:
+                outcome, pnl = futures_exit_details(client, row, size, triggers)
+                yield key + ":close", (f"GATE FUTURES EXIT FILL | {row['contract']} | {outcome} | "
+                    f"{wire(closed)} contracts at {row['price']} | {pnl} | Order {row['order_id']}")
             opened = abs(size) - closed
             if opened:
                 fallback = (fallback_orders or {}).get((row["contract"], str(row["order_id"])))
@@ -117,6 +168,15 @@ def publish(database, events, send):
     return delivered
 
 
+def reported_futures_exits(database):
+    if not database.is_file():
+        return set()
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'delivered'").fetchone():
+            return set()
+        return {key for (key,) in db.execute("SELECT id FROM delivered WHERE id LIKE 'futures:%:close'")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", required=True, help="Earliest broker timestamp to report")
@@ -156,7 +216,7 @@ def main():
         futures = {(o["contract"], o["reference"]): o for o in orders if not o["order_log_id"]}
         confirmed = {}
         for name, discover in (
-            ("Futures", lambda: futures_events(client, since, futures, confirmed)),
+            ("Futures", lambda: futures_events(client, since, futures, confirmed, reported_futures_exits(args.receipts))),
             ("CFD", lambda: cfd_events(client, since)),
             ("CFD fallback", lambda: cfd_fallback_events(client, orders, confirmed, now)),
         ):

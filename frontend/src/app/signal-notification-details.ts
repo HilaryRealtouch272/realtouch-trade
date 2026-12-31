@@ -28,7 +28,7 @@ export function bindSignalNotificationDetails(): void {
   const prices = dialog.querySelector('dl')!;
 
   const show = (signal: SignalNotification) => {
-    if (!signal || typeof signal.title !== 'string' || typeof signal.body !== 'string') return;
+    if (!signal || typeof signal.title !== 'string' || typeof signal.body !== 'string') return false;
     title.textContent = signal.title;
     prices.replaceChildren();
     const details = signal.details;
@@ -55,15 +55,21 @@ export function bindSignalNotificationDetails(): void {
     }
     prices.hidden = !prices.childElementCount;
     if (!dialog.open) dialog.showModal();
+    return true;
   };
 
   navigator.serviceWorker?.addEventListener('message', event => {
-    if (event.data?.type === 'realtouch-signal') show(event.data.signal);
+    if (event.data?.type === 'realtouch-signal' && show(event.data.signal)) {
+      event.ports[0]?.postMessage('opened');
+    }
   });
   if (location.hash.startsWith(notificationHash)) {
     try {
       show(JSON.parse(decodeURIComponent(location.hash.slice(notificationHash.length))));
     } catch { /* A malformed link should still open the dashboard. */ }
-    history.replaceState(history.state, '', location.pathname + location.search);
+    const url = new URL(location.href);
+    url.searchParams.delete('notification-open');
+    url.hash = '';
+    history.replaceState(history.state, '', url);
   }
 }
