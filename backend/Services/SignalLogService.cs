@@ -179,7 +179,7 @@ public class SignalLogService(TelegramNotifier telegram, IHostEnvironment env, I
             if (pending.Value is null || pending.Value.DetectedAtUtc > now || pending.Value.ValidUntilUtc <= now) return false;
             var keyParts = pending.Key.Split('|');
             var symbol = keyParts[0];
-            if (MarketHours.IntradayBreakoutRetestLedgerOnly(keyParts[1], pending.Value.SetupModel)) return false;
+            if (MarketHours.IntradayBreakoutRetestLedgerOnly(symbol, keyParts[1], pending.Value.SetupModel)) return false;
             if (MarketHours.LiquiditySweep15mLedgerOnly(keyParts[1], pending.Value.SetupModel)) return false;
             if (MarketHours.GoldSetupLedgerOnly(symbol, keyParts[1],
                 pending.Value.SetupModel ?? nameof(SetupModelType.BreakoutAndRetest))) return false;

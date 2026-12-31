@@ -15,8 +15,8 @@ public static class MarketHours
 
     public static string? NewEntryBlockReason(string symbol, string timeframe, string? grade, DateTime utc, string? setupModel = null) =>
         NewEntriesAllowed(utc)
-            ? IntradayBreakoutRetestLedgerOnly(timeframe, setupModel)
-                ? "15m, 1H, and 4H Breakout and Retest is ledger-only"
+            ? IntradayBreakoutRetestLedgerOnly(symbol, timeframe, setupModel)
+                ? "Breakout and Retest is ledger-only for this symbol and timeframe"
                 : TelegramBlockReason(symbol, timeframe, grade, utc, setupModel)
             : "New entries pause on Sundays (Lagos time)";
 
@@ -61,9 +61,15 @@ public static class MarketHours
         string.Equals(timeframe, "15m", StringComparison.OrdinalIgnoreCase) &&
         string.Equals(setupModel, nameof(SetupModelType.LiquiditySweepReversal), StringComparison.OrdinalIgnoreCase);
 
-    public static bool IntradayBreakoutRetestLedgerOnly(string timeframe, string? setupModel) =>
+    public static bool IntradayBreakoutRetestLedgerOnly(string symbol, string timeframe, string? setupModel) =>
         string.Equals(setupModel, nameof(SetupModelType.BreakoutAndRetest), StringComparison.OrdinalIgnoreCase) &&
-        TimeframeIntervals.ParseLabel(timeframe) is Timeframe.M15 or Timeframe.H1 or Timeframe.H4;
+        (TimeframeIntervals.ParseLabel(timeframe) switch
+        {
+            Timeframe.M15 => true,
+            Timeframe.H1 or Timeframe.H4 => !string.Equals(symbol, "GBP/USD", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(symbol, "EUR/USD", StringComparison.OrdinalIgnoreCase),
+            _ => false
+        });
 
     public static bool GoldSetupLedgerOnly(string symbol, string timeframe, string? setupModel) =>
         string.Equals(symbol, "XAU/USD", StringComparison.OrdinalIgnoreCase) &&

@@ -163,11 +163,16 @@ public class SignalDeliveryTests : IDisposable
     [InlineData("XAU/USD", "Weekly", SetupModelType.LiquiditySweepReversal)]
     [InlineData("XAU/USD", "Weekly", SetupModelType.BreakoutAndRetest)]
     [InlineData("XAU/USD", "Weekly", SetupModelType.TrendContinuationPullback)]
+    [InlineData("GBP/USD", "1H", SetupModelType.BreakoutAndRetest)]
+    [InlineData("GBP/USD", "4H", SetupModelType.BreakoutAndRetest)]
+    [InlineData("EUR/USD", "1H", SetupModelType.BreakoutAndRetest)]
+    [InlineData("EUR/USD", "4H", SetupModelType.BreakoutAndRetest)]
     public async Task FreshTriggerWithExpiredZoneIsAnnouncedAndPublished(string symbol, string timeframe, SetupModelType model)
     {
         var http = new Http();
         var config = Config();
         config["AutoTrading:Enabled"] = "true";
+        config["AutoTrading:GateEnabled"] = "true";
         config["AutoTrading:FeedSigningKey"] = new string('x', 48);
         var env = new Env(_root);
         var notifier = new TelegramNotifier(http, config);
@@ -191,6 +196,8 @@ public class SignalDeliveryTests : IDisposable
         };
 
         await alerts.CheckAndNotifyAsync([result]);
+        var pendingId = Assert.IsType<string>(Assert.Single(alerts.GetStatuses()).NotificationId);
+        Assert.True(ledger.EntryAllowedForDelivery(pendingId, Now.AddMinutes(1)));
         await ledger.RecordAndTrackAsync([result]);
 
         Assert.Equal(1, http.Calls);
@@ -209,6 +216,9 @@ public class SignalDeliveryTests : IDisposable
         Assert.Equal(Now, intent.GetProperty("qualifiedAtUtc").GetDateTime());
         Assert.Equal(notificationId, intent.GetProperty("notificationId").GetString());
         Assert.Equal(symbol, intent.GetProperty("symbol").GetString());
+        var gateIntent = Assert.Single(payload.RootElement.GetProperty("gateSignals").EnumerateArray());
+        Assert.Equal(symbol, gateIntent.GetProperty("symbol").GetString());
+        Assert.Equal(timeframe, gateIntent.GetProperty("timeframe").GetString());
     }
 
     [Theory]
@@ -218,7 +228,9 @@ public class SignalDeliveryTests : IDisposable
     [InlineData("XAU/USD", SetupModelType.LiquiditySweepReversal, "1H")]
     [InlineData("XAU/USD", SetupModelType.LiquiditySweepReversal, "4H")]
     [InlineData("GBP/USD", SetupModelType.BreakoutAndRetest, "15m")]
-    [InlineData("GBP/USD", SetupModelType.BreakoutAndRetest, "1H")]
+    [InlineData("EUR/USD", SetupModelType.BreakoutAndRetest, "15m")]
+    [InlineData("GBP/JPY", SetupModelType.BreakoutAndRetest, "1H")]
+    [InlineData("GBP/JPY", SetupModelType.BreakoutAndRetest, "4H")]
     [InlineData("BTC/USDT", SetupModelType.BreakoutAndRetest, "4H")]
     public async Task PausedSetupStaysOnLedgerAndCannotReachTelegramOrEitherTradingFeed(string symbol, SetupModelType model, string timeframe)
     {
