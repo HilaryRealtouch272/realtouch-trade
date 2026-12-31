@@ -8,6 +8,7 @@
 import { AfterViewInit, Component } from '@angular/core';
 import { bindAppInstall } from './app-install';
 import { bindAppNotifications } from './app-notifications';
+import { bindSignalNotificationDetails } from './signal-notification-details';
 
 const API_BASE = 'http://localhost:5266';
 
@@ -2336,6 +2337,7 @@ export class AppComponent implements AfterViewInit {
   ngAfterViewInit(): void {
     bindAppInstall();
     bindAppNotifications(instruments.map(instrument => instrument.symbol));
+    bindSignalNotificationDetails();
     initApp();
   }
 }

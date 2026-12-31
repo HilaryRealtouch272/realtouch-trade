@@ -47,4 +47,8 @@ test('Pending alert labels the planned entry, stop and every available target', 
     'Entry 1600.12346 · SL 1650 · TP1 1500 · TP2 1400 · TP3 1300 · Short · Range Boundary Rejection');
   assert.equal(eventFor({...signal, tp3: null}).body,
     'Entry 1600.12346 · SL 1650 · TP1 1500 · TP2 1400 · Short · Range Boundary Rejection');
+  assert.deepEqual(eventFor(signal).details.levels, [
+    {label: 'Entry', value: 1600.12346}, {label: 'SL', value: 1650},
+    {label: 'TP1', value: 1500}, {label: 'TP2', value: 1400}, {label: 'TP3', value: 1300}
+  ]);
 });

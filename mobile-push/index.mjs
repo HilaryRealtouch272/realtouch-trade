@@ -97,7 +97,7 @@ async function deliver(device, event, now) {
   }
   try {
     await webPush.sendNotification(device.subscription, JSON.stringify({
-      title: event.title, body: event.body, tag: key.sk
+      title: event.title, body: event.body, tag: key.sk, details: event.details
     }), {
       TTL: 3600, timeout: 8000,
       vapidDetails: {subject: SITE, publicKey: PUBLIC_KEY, privateKey: PRIVATE_KEY}

@@ -1,15 +1,14 @@
 export const kinds = ['pending', 'triggered', 'take-profit', 'stop-loss', 'expired'];
 
-function pendingLevels(signal) {
+function plannedLevels(row) {
   return [
-    ['Entry', signal.preferredEntry],
-    ['SL', signal.stop],
-    ['TP1', signal.tp1],
-    ['TP2', signal.tp2],
-    ['TP3', signal.tp3]
+    ['Entry', row.preferredEntry ?? row.entry],
+    ['SL', row.stop],
+    ['TP1', row.tp1],
+    ['TP2', row.tp2],
+    ['TP3', row.tp3]
   ].filter(([, value]) => Number.isFinite(value) && value > 0)
-    .map(([label, value]) => `${label} ${Number(value.toPrecision(9))}`)
-    .join(' · ');
+    .map(([label, value]) => ({label, value: Number(value.toPrecision(9))}));
 }
 
 export function signalEvents(snapshot, ledger) {
@@ -20,11 +19,15 @@ export function signalEvents(snapshot, ledger) {
     const timeframe = row.analysisTimeframe ?? row.timeframe;
     if (!id || !row.symbol || !strategy || !timeframe || !Number.isFinite(at)) return;
     const strategyName = strategy.replace(/([a-z])([A-Z])/g, '$1 $2');
-    const bodyParts = kind === 'pending' ? [detail, row.direction, strategyName] : [strategyName, row.direction, detail];
+    const levels = plannedLevels(row);
+    const bodyParts = kind === 'pending'
+      ? [levels.map(({label, value}) => `${label} ${value}`).join(' · '), row.direction, strategyName]
+      : [strategyName, row.direction, detail];
     output.push({
       id: [id, label].join(':'), kind, at,
       title: [row.symbol, timeframe, label].join(' · '),
       body: bodyParts.filter(value => value != null && value !== '').join(' · '),
+      details: {strategy: strategyName, direction: row.direction, at, levels, eventPrice: detail},
       symbol: row.symbol, strategy
     });
   };
@@ -35,7 +38,7 @@ export function signalEvents(snapshot, ledger) {
       append(signal, id, 'expired', 'Expired', signal.expiryUtc);
     } else if (signal.triggered === false && ['Watchlist', 'Armed'].includes(signal.status) &&
         Date.parse(signal.expiryUtc) > Date.parse(snapshot.generatedAtUtc)) {
-      append(signal, id, 'pending', 'Pending', signal.detectedAtUtc, pendingLevels(signal));
+      append(signal, id, 'pending', 'Pending', signal.detectedAtUtc);
     }
   }
   for (const row of ledger) {

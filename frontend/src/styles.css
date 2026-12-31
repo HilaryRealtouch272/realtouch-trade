@@ -77,6 +77,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .install-dialog ol { margin: 14px 0 20px; padding-left: 20px; line-height: 1.6; }
 .install-dialog li + li { margin-top: 5px; }
 .install-dialog form { display: flex; justify-content: flex-end; }
+.signal-notification-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
+.signal-notification-summary { margin: 10px 0 16px; color: var(--muted); }
+.signal-notification-prices { margin: 0 0 18px; }
+.signal-notification-prices > div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.signal-notification-prices dd { margin: 0; font-variant-numeric: tabular-nums; }
 .notification-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
 .notification-dialog p { margin: 10px 0; color: var(--muted); }
 .notification-dialog fieldset, .notification-dialog details { margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
