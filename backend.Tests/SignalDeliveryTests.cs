@@ -219,6 +219,14 @@ public class SignalDeliveryTests : IDisposable
         var gateIntent = Assert.Single(payload.RootElement.GetProperty("gateSignals").EnumerateArray());
         Assert.Equal(symbol, gateIntent.GetProperty("symbol").GetString());
         Assert.Equal(timeframe, gateIntent.GetProperty("timeframe").GetString());
+        foreach (var brokerIntent in new[] { intent, gateIntent })
+        {
+            var minimum = brokerIntent.GetProperty("minimumRewardRisk");
+            if (model == SetupModelType.LiquiditySweepReversal)
+                Assert.Equal(1.5m, minimum.GetDecimal());
+            else
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, minimum.ValueKind);
+        }
     }
 
     [Theory]

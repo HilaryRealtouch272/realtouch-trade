@@ -75,7 +75,11 @@ public class GateSignalPublicationTests
                 {
                     var intent = Assert.Single(intents, i => i.GetProperty("id").GetString() == "main:" + entry.Id);
                     Assert.Equal(entry.Timeframe, intent.GetProperty("timeframe").GetString());
-                    Assert.Equal(1.5m, intent.GetProperty("minimumRewardRisk").GetDecimal());
+                    var minimum = intent.GetProperty("minimumRewardRisk");
+                    if (entry.SetupModel == "LiquiditySweepReversal")
+                        Assert.Equal(1.5m, minimum.GetDecimal());
+                    else
+                        Assert.Equal(JsonValueKind.Null, minimum.ValueKind);
                 }
                 Assert.All(intents, intent => Assert.Equal(now, intent.GetProperty("telegramDeliveredAtUtc").GetDateTime()));
             }

@@ -38,7 +38,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
             signal.DetectedAtUtc, signal.DetectedAtUtc.AddMinutes(5), now + duration * 30,
             signal.PreferredEntry, signal.EntryZoneMin, signal.EntryZoneMax, signal.Stop,
             [signal.Tp1, signal.Tp2, signal.Tp3], 1m, notificationId, ContractVersion: 2,
-            Timeframe: signal.AnalysisTimeframe, MinimumRewardRisk: SetupModels.MinRewardToRisk(timeframe)));
+            Timeframe: signal.AnalysisTimeframe, MinimumRewardRisk: MinimumMainRewardRisk(signal.AnalysisTimeframe, signal.SetupModel.ToString())));
     }
 
     public void Vtb(VtbSignalService.VtbLogEntry entry, string? notificationId = null, string[]? replaces = null) => CaptureVtb(entry, notificationId, replaces);
@@ -115,7 +115,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
                             e.Tp1 == s.Targets[0] && e.Tp2 == s.Targets[1] && e.Tp3 == s.Targets[2]);
                         stillOpen = ledgerEntry is not null;
                         if (ledgerEntry is not null)
-                            s = s with { Timeframe = ledgerEntry.Timeframe, MinimumRewardRisk = MinimumMainRewardRisk(ledgerEntry.Timeframe) };
+                            s = s with { Timeframe = ledgerEntry.Timeframe, MinimumRewardRisk = MinimumMainRewardRisk(ledgerEntry.Timeframe, ledgerEntry.SetupModel) };
                         receipt = mainReceipt(s.NotificationId);
                     }
                     else
@@ -169,7 +169,7 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
             .Select(e => new Intent("main:" + e.Id, "main", e.Symbol, e.Direction, e.QualifiedAtUtc,
                 e.QualifiedAtUtc.AddMinutes(5), e.TrackingExpiryUtc, e.Entry, e.Entry, e.Entry, e.Stop,
                 [e.Tp1, e.Tp2, e.Tp3], 1m, e.EntryNotificationId, Timeframe: e.Timeframe,
-                MinimumRewardRisk: MinimumMainRewardRisk(e.Timeframe)))
+                MinimumRewardRisk: MinimumMainRewardRisk(e.Timeframe, e.SetupModel)))
             .Select(intent => WithGateDelivery(intent, mainReceipt, now));
         var vtb = vtbEntries.Where(e => e.Status == "Open" && e.ExitMode != SpxTrendRules.ExitMode
             && !MarketHours.IsGateCfdMarket(e.Symbol) && e.PriceSource != GateCfdMarketDataProvider.ProviderName
@@ -186,8 +186,10 @@ public sealed class AutoTradingSignalSink(IConfiguration config, ILogger<AutoTra
         return main.Concat(vtb).OfType<Intent>().OrderByDescending(e => e.QualifiedAtUtc).Take(512).ToArray();
     }
 
-    private static decimal MinimumMainRewardRisk(string timeframe) =>
-        SetupModels.MinRewardToRisk(TimeframeIntervals.ParseLabel(timeframe) ?? Timeframe.H1);
+    private static decimal? MinimumMainRewardRisk(string timeframe, string setupModel) =>
+        string.Equals(setupModel, nameof(SetupModelType.LiquiditySweepReversal), StringComparison.OrdinalIgnoreCase)
+            ? SetupModels.MinRewardToRisk(TimeframeIntervals.ParseLabel(timeframe) ?? Timeframe.H1)
+            : null;
 
     private static Intent? WithGateDelivery(Intent intent, Func<string?, TelegramDeliveryReceipt?> getReceipt, DateTime now)
     {
